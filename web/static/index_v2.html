@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>三国杀 1v1 Demo</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <main class="app">
+    <section class="panel">
+      <h1>三国杀 1v1</h1>
+      <p class="muted">Gin + WebSocket 最小可运行版本，已接入锦囊、技能、装备和距离计算</p>
+
+      <div class="actions">
+        <button id="createRoomBtn">创建房间</button>
+      </div>
+
+      <div class="form-grid">
+        <label>Room ID<input id="roomId" placeholder="先创建或粘贴房间号"></label>
+        <label>昵称<input id="playerName" value="玩家A"></label>
+        <label>武将ID<input id="heroId" value="caocao"></label>
+      </div>
+
+      <div class="actions">
+        <button id="joinRoomBtn">加入房间</button>
+        <button id="connectWsBtn">连接 WebSocket</button>
+        <button id="endPlayBtn">结束出牌</button>
+        <button id="zhihengBtn">发动制衡</button>
+      </div>
+
+      <div class="status">
+        <div><strong>Player ID:</strong> <span id="playerId">-</span></div>
+        <div><strong>状态:</strong> <span id="roomStatus">-</span></div>
+        <div><strong>当前回合:</strong> <span id="currentTurn">-</span></div>
+        <div><strong>阶段:</strong> <span id="phase">-</span></div>
+      </div>
+    </section>
+
+    <section class="panel columns">
+      <div>
+        <h2>自己</h2>
+        <pre id="selfState">{}</pre>
+        <h3>装备区</h3>
+        <pre id="selfEquip">{}</pre>
+        <h3>手牌</h3>
+        <div id="handCards" class="card-list"></div>
+      </div>
+      <div>
+        <h2>对手</h2>
+        <pre id="opponentState">{}</pre>
+        <h3>对手装备</h3>
+        <pre id="opponentEquip">{}</pre>
+      </div>
+    </section>
+
+    <section class="panel">
+      <h2>日志</h2>
+      <ul id="logs" class="logs"></ul>
+    </section>
+  </main>
+
+  <script src="/static/app_v2.js"></script>
+</body>
+</html>
