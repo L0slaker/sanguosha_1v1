@@ -36,7 +36,7 @@ func (s *Server) Run(addr string) error {
 func (s *Server) registerRoutes() {
 	s.engine.Static("/static", filepath.Join("web", "static"))
 	s.engine.GET("/", func(c *gin.Context) {
-		c.File(filepath.Join("web", "static", "index_vue_v2.html"))
+		c.File(filepath.Join("web", "static", "index_vue_v3.html"))
 	})
 
 	s.engine.POST("/room/create", s.handleCreateRoom)

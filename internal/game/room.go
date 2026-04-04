@@ -73,6 +73,8 @@ func (r *Room) handleActionLocked(player *Player, action wsAction) error {
 		return r.playCardLocked(player, action.CardID, action.TargetID)
 	case "skill_zhiheng":
 		return r.zhihengLocked(player, action.CardIDs)
+	case "skill_rende":
+		return r.rendeLocked(player, action.CardIDs)
 	case "end_play":
 		if r.Game.Phase != PhasePlay {
 			return errors.New("current phase is not play")
@@ -152,6 +154,43 @@ func (r *Room) zhihengLocked(player *Player, cardIDs []string) error {
 	drawCardsLocked(r, player, len(discarded))
 	player.Flags.ZhihengUsed = true
 	r.appendLogLocked(fmt.Sprintf("%s used zhiheng and exchanged %d cards", player.Name, len(discarded)))
+	return nil
+}
+
+// rendeLocked 把选中的手牌全部交给对手，并在本阶段累计给出第二张牌时回复 1 点体力。
+func (r *Room) rendeLocked(player *Player, cardIDs []string) error {
+	if !hasSkill(player, SkillRende) {
+		return errors.New("current hero does not have rende")
+	}
+	if r.Game.Phase != PhasePlay {
+		return errors.New("rende can only be used in play phase")
+	}
+	if len(cardIDs) == 0 {
+		return errors.New("rende requires at least one card")
+	}
+
+	target := r.findOpponentLocked(player.ID)
+	if target == nil {
+		return errors.New("no opponent available")
+	}
+
+	moved := 0
+	for _, cardID := range cardIDs {
+		card, err := r.removeCardFromHandLocked(player, cardID)
+		if err != nil {
+			return err
+		}
+		target.Hand = append(target.Hand, card)
+		moved++
+	}
+
+	player.Flags.RendeGiven += moved
+	if !player.Flags.RendeHealed && player.Flags.RendeGiven >= 2 && player.HP < player.MaxHP {
+		player.HP++
+		player.Flags.RendeHealed = true
+		r.appendLogLocked(fmt.Sprintf("%s used rende and recovered 1 HP", player.Name))
+	}
+	r.appendLogLocked(fmt.Sprintf("%s used rende and gave %d card(s) to %s", player.Name, moved, target.Name))
 	return nil
 }
 

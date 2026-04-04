@@ -67,6 +67,7 @@ func toSnapshot(player *Player) playerSnapshot {
 		ID:        player.ID,
 		Name:      player.Name,
 		HeroID:    player.HeroID,
+		Faction:   player.Faction,
 		Seat:      player.Seat,
 		HP:        player.HP,
 		MaxHP:     player.MaxHP,

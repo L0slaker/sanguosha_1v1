@@ -2,6 +2,17 @@ package game
 
 import "fmt"
 
+type emptySkill struct{ skillName string }
+
+// Name 返回一个只依赖主流程判断的技能标识。
+func (s emptySkill) Name() string { return s.skillName }
+
+// CanTrigger 返回 false，因为这些技能由房间主流程直接判定。
+func (s emptySkill) CanTrigger(*EventContext) bool { return false }
+
+// Trigger 留空，因为这些技能不走事件触发。
+func (s emptySkill) Trigger(*Room, *EventContext) {}
+
 type wushengSkill struct{}
 
 // Name 返回武圣技能标识。
@@ -60,18 +71,23 @@ func (s jianxiongSkill) Trigger(room *Room, ctx *EventContext) {
 
 // buildSkills 按武将 ID 组装技能列表。
 func buildSkills(heroID string) []Skill {
-	switch heroID {
-	case "guanyu":
-		return []Skill{wushengSkill{}}
-	case "zhaoyun":
-		return []Skill{longdanSkill{}}
-	case "sunquan":
-		return []Skill{zhihengSkill{}}
-	case "caocao":
-		return []Skill{jianxiongSkill{}}
-	default:
-		return nil
+	profile := getHeroProfile(heroID)
+	skills := make([]Skill, 0, len(profile.Skills))
+	for _, skillName := range profile.Skills {
+		switch skillName {
+		case SkillWusheng:
+			skills = append(skills, wushengSkill{})
+		case SkillLongdan:
+			skills = append(skills, longdanSkill{})
+		case SkillZhiheng:
+			skills = append(skills, zhihengSkill{})
+		case SkillJianxiong:
+			skills = append(skills, jianxiongSkill{})
+		default:
+			skills = append(skills, emptySkill{skillName: skillName})
+		}
 	}
+	return skills
 }
 
 // hasSkill 判断一个玩家是否拥有某个技能。

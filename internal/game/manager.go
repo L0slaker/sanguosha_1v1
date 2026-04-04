@@ -61,13 +61,15 @@ func (m *Manager) JoinRoom(roomID, name, heroID string) (*Player, *Room, error) 
 
 	for idx, slot := range room.Players {
 		if slot == nil {
+			profile := getHeroProfile(heroID)
 			player := &Player{
 				ID:       uuid.NewString(),
 				Name:     name,
 				HeroID:   heroID,
+				Faction:  profile.Faction,
 				Seat:     idx + 1,
-				HP:       4,
-				MaxHP:    4,
+				HP:       profile.MaxHP,
+				MaxHP:    profile.MaxHP,
 				IsOnline: false,
 			}
 			room.Players[idx] = player

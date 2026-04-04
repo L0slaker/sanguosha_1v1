@@ -20,8 +20,10 @@ func startGameLocked(room *Room) {
 	room.Status = RoomPlaying
 
 	for _, player := range room.Players {
-		player.HP = 4
-		player.MaxHP = 4
+		profile := getHeroProfile(player.HeroID)
+		player.Faction = profile.Faction
+		player.HP = profile.MaxHP
+		player.MaxHP = profile.MaxHP
 		player.Hand = nil
 		player.Equipment = Equipment{}
 		player.Flags = PlayerFlags{}
@@ -48,8 +50,11 @@ func (r *Room) startTurnLocked() {
 
 	current.Flags.ZhihengUsed = false
 	current.Flags.SlashUsed = 0
+	current.Flags.RendeGiven = 0
+	current.Flags.RendeHealed = false
 	r.Game.Phase = PhaseStart
 	r.appendLogLocked(fmt.Sprintf("%s turn started", current.Name))
+	r.resolveStartPhaseSkillsLocked(current)
 	r.Game.Phase = PhaseDraw
 	drawCardsLocked(r, current, 2)
 	r.appendLogLocked(fmt.Sprintf("%s drew 2 cards", current.Name))
@@ -128,6 +133,10 @@ func (r *Room) playCardLocked(player *Player, cardID, targetID string) error {
 			player.Hand = append(player.Hand, card)
 			return errors.New("slash requires a valid opponent target")
 		}
+		if hasSkill(target, SkillKongcheng) && len(target.Hand) == 0 {
+			player.Hand = append(player.Hand, card)
+			return errors.New("target cannot be selected because of kongcheng")
+		}
 		if !r.canUseSlashLocked(player) {
 			player.Hand = append(player.Hand, card)
 			return errors.New("you can only use one slash in a turn")
@@ -137,7 +146,7 @@ func (r *Room) playCardLocked(player *Player, cardID, targetID string) error {
 			return errors.New("target out of attack range")
 		}
 		player.Flags.SlashUsed++
-		r.resolveSlashLocked(player, target, card, 0)
+		r.resolveSlashLocked(player, target, card, 0, r.resolveTieqiLocked(player, target))
 	case CardPeach:
 		if !r.canUsePeachLocked(player) {
 			player.Hand = append(player.Hand, card)
@@ -151,20 +160,27 @@ func (r *Room) playCardLocked(player *Player, cardID, targetID string) error {
 			player.Hand = append(player.Hand, card)
 			return errors.New("duel requires a valid opponent target")
 		}
+		if hasSkill(target, SkillKongcheng) && len(target.Hand) == 0 {
+			player.Hand = append(player.Hand, card)
+			return errors.New("target cannot be selected because of kongcheng")
+		}
 		if r.resolveNegateChainLocked(player, target, card) {
 			r.discardCardLocked(card)
 			r.appendLogLocked(fmt.Sprintf("%s's duel was negated", player.Name))
 			return nil
 		}
 		r.discardCardLocked(card)
+		r.resolveJizhiLocked(player)
 		r.appendLogLocked(fmt.Sprintf("%s used duel on %s", player.Name, target.Name))
 		r.resolveDuelRecursiveLocked(target, player, card, 1)
 	case CardBarbarian:
 		r.discardCardLocked(card)
+		r.resolveJizhiLocked(player)
 		r.appendLogLocked(fmt.Sprintf("%s used barbarian invasion", player.Name))
 		r.resolveAOELocked(player, card, CardSlash)
 	case CardArrowBarrage:
 		r.discardCardLocked(card)
+		r.resolveJizhiLocked(player)
 		r.appendLogLocked(fmt.Sprintf("%s used arrow barrage", player.Name))
 		r.resolveAOELocked(player, card, CardDodge)
 	case CardExNihilo:
@@ -175,6 +191,7 @@ func (r *Room) playCardLocked(player *Player, cardID, targetID string) error {
 		}
 		r.discardCardLocked(card)
 		drawCardsLocked(r, player, 2)
+		r.resolveJizhiLocked(player)
 		r.appendLogLocked(fmt.Sprintf("%s used ex nihilo and drew 2 cards", player.Name))
 	case CardDismantle:
 		if target == nil || len(target.Hand) == 0 {
@@ -187,6 +204,7 @@ func (r *Room) playCardLocked(player *Player, cardID, targetID string) error {
 			return nil
 		}
 		r.discardCardLocked(card)
+		r.resolveJizhiLocked(player)
 		removed := r.discardRandomHandCardLocked(target)
 		r.appendLogLocked(fmt.Sprintf("%s used dismantle on %s and removed %s", player.Name, target.Name, removed.Name))
 	case CardSnatch:
@@ -194,7 +212,7 @@ func (r *Room) playCardLocked(player *Player, cardID, targetID string) error {
 			player.Hand = append(player.Hand, card)
 			return errors.New("target has no hand cards to snatch")
 		}
-		if r.distanceBetweenLocked(player, target) != 1 {
+		if !hasSkill(player, SkillQicai) && r.distanceBetweenLocked(player, target) != 1 {
 			player.Hand = append(player.Hand, card)
 			return errors.New("snatch can only target distance 1")
 		}
@@ -204,6 +222,7 @@ func (r *Room) playCardLocked(player *Player, cardID, targetID string) error {
 			return nil
 		}
 		r.discardCardLocked(card)
+		r.resolveJizhiLocked(player)
 		stolen := r.takeRandomHandCardLocked(target)
 		player.Hand = append(player.Hand, stolen)
 		r.appendLogLocked(fmt.Sprintf("%s used snatch on %s and took 1 card", player.Name, target.Name))
@@ -229,26 +248,33 @@ func (r *Room) canUseSlashLocked(player *Player) bool {
 	if player == nil {
 		return false
 	}
+	if hasSkill(player, SkillPaoxiao) {
+		return true
+	}
 	return player.Flags.SlashUsed < 1
 }
 
 // resolveSlashLocked handles dodge, armor checks, follow-up weapon effects, and damage.
-func (r *Room) resolveSlashLocked(attacker, target *Player, slash Card, depth int) {
+func (r *Room) resolveSlashLocked(attacker, target *Player, slash Card, depth int, undodgeable bool) {
 	r.discardCardLocked(slash)
 	if target.Equipment.Armor != nil && target.Equipment.Armor.Name == CardRenwang && slash.Color == ColorBlack {
 		r.appendLogLocked(fmt.Sprintf("%s's renwang shield nullified a black slash", target.Name))
 		return
 	}
 
-	if dodgeCard, ok := r.consumeDodgeLocked(target, &slash); ok {
-		r.appendLogLocked(fmt.Sprintf("%s used slash, %s responded with %s", attacker.Name, target.Name, dodgeCard.Name))
-		if attacker.Equipment.Weapon != nil && attacker.Equipment.Weapon.Name == CardQinglong && depth < 6 {
-			if followUp, ok := r.consumeSlashLocked(attacker, true); ok {
-				r.appendLogLocked(fmt.Sprintf("%s triggered qinglong blade for a follow-up slash", attacker.Name))
-				r.resolveSlashLocked(attacker, target, followUp, depth+1)
+	if !undodgeable {
+		if dodgeCard, ok := r.consumeDodgeLocked(target, &slash); ok {
+			r.appendLogLocked(fmt.Sprintf("%s used slash, %s responded with %s", attacker.Name, target.Name, dodgeCard.Name))
+			if attacker.Equipment.Weapon != nil && attacker.Equipment.Weapon.Name == CardQinglong && depth < 6 {
+				if followUp, ok := r.consumeSlashLocked(attacker, true); ok {
+					r.appendLogLocked(fmt.Sprintf("%s triggered qinglong blade for a follow-up slash", attacker.Name))
+					r.resolveSlashLocked(attacker, target, followUp, depth+1, false)
+				}
 			}
+			return
 		}
-		return
+	} else {
+		r.appendLogLocked(fmt.Sprintf("%s's tieqi made the slash unavoidable", attacker.Name))
 	}
 
 	r.damageLocked(attacker, target, 1, &slash)
@@ -298,6 +324,158 @@ func (r *Room) resolveDuelRecursiveLocked(responder, challenger *Player, duel Ca
 	r.resolveDuelRecursiveLocked(challenger, responder, duel, depth+1)
 }
 
+// resolveStartPhaseSkillsLocked 处理准备阶段自动发动的技能。
+func (r *Room) resolveStartPhaseSkillsLocked(player *Player) {
+	if player == nil {
+		return
+	}
+	if hasSkill(player, SkillGuanxing) {
+		r.resolveGuanxingLocked(player)
+	}
+	if hasSkill(player, SkillLuoshen) {
+		r.resolveLuoshenLocked(player)
+	}
+}
+
+// resolveGuanxingLocked 简化为自动把高收益牌排到牌堆顶。
+func (r *Room) resolveGuanxingLocked(player *Player) {
+	count := len(r.alivePlayersLocked())
+	if count > 5 {
+		count = 5
+	}
+	if count <= 0 || len(r.Game.Deck) == 0 {
+		return
+	}
+	if count > len(r.Game.Deck) {
+		count = len(r.Game.Deck)
+	}
+	top := append([]Card(nil), r.Game.Deck[:count]...)
+	sortCardsForGuanxing(top)
+	copy(r.Game.Deck[:count], top)
+	r.appendLogLocked(fmt.Sprintf("%s used guanxing on top %d cards", player.Name, count))
+}
+
+// resolveLuoshenLocked 持续判定黑色牌并收入手中，直到出现红色判定。
+func (r *Room) resolveLuoshenLocked(player *Player) {
+	for i := 0; i < 5; i++ {
+		judged, ok := drawOneLocked(r)
+		if !ok {
+			return
+		}
+		judged = r.applyGuicaiLocked(player, judged, ColorBlack)
+		if judged.Color == ColorBlack {
+			player.Hand = append(player.Hand, judged)
+			r.appendLogLocked(fmt.Sprintf("%s triggered luoshen and obtained a black judged card", player.Name))
+			continue
+		}
+		r.discardCardLocked(judged)
+		r.appendLogLocked(fmt.Sprintf("%s stopped luoshen on a red judged card", player.Name))
+		return
+	}
+}
+
+// resolveTieqiLocked 进行铁骑判定，红色则本次杀不可闪避。
+func (r *Room) resolveTieqiLocked(attacker, target *Player) bool {
+	if attacker == nil || target == nil || !hasSkill(attacker, SkillTieqi) {
+		return false
+	}
+	judged, ok := drawOneLocked(r)
+	if !ok {
+		return false
+	}
+	judged = r.applyGuicaiLocked(attacker, judged, ColorRed)
+	r.discardCardLocked(judged)
+	if judged.Color == ColorRed {
+		r.appendLogLocked(fmt.Sprintf("%s triggered tieqi and judged red", attacker.Name))
+		return true
+	}
+	r.appendLogLocked(fmt.Sprintf("%s triggered tieqi but judged black", attacker.Name))
+	return false
+}
+
+// resolveJizhiLocked 让黄月英在使用锦囊后额外摸一张牌。
+func (r *Room) resolveJizhiLocked(player *Player) {
+	if player == nil || !hasSkill(player, SkillJizhi) {
+		return
+	}
+	drawCardsLocked(r, player, 1)
+	r.appendLogLocked(fmt.Sprintf("%s triggered jizhi and drew 1 card", player.Name))
+}
+
+// resolveFankuiLocked 让司马懿在受伤后获得伤害来源的一张随机手牌。
+func (r *Room) resolveFankuiLocked(target, source *Player) {
+	if target == nil || source == nil || !hasSkill(target, SkillFankui) || len(source.Hand) == 0 {
+		return
+	}
+	stolen := r.takeRandomHandCardLocked(source)
+	target.Hand = append(target.Hand, stolen)
+	r.appendLogLocked(fmt.Sprintf("%s triggered fankui and obtained 1 card from %s", target.Name, source.Name))
+}
+
+// resolveYijiLocked 让郭嘉受伤后摸两张牌。
+func (r *Room) resolveYijiLocked(target *Player) {
+	if target == nil || !hasSkill(target, SkillYiji) {
+		return
+	}
+	drawCardsLocked(r, target, 2)
+	r.appendLogLocked(fmt.Sprintf("%s triggered yiji and drew 2 cards", target.Name))
+}
+
+// applyGuicaiLocked 允许司马懿在判定前替换判定牌。
+func (r *Room) applyGuicaiLocked(beneficiary *Player, judged Card, desiredColor string) Card {
+	for _, candidate := range r.alivePlayersLocked() {
+		if !hasSkill(candidate, SkillGuicai) || len(candidate.Hand) == 0 {
+			continue
+		}
+		replacement, idx := chooseGuicaiCard(candidate.Hand, candidate, beneficiary, desiredColor)
+		if idx < 0 {
+			continue
+		}
+		candidate.Hand = append(candidate.Hand[:idx], candidate.Hand[idx+1:]...)
+		r.discardCardLocked(judged)
+		r.appendLogLocked(fmt.Sprintf("%s used guicai to replace a judgment", candidate.Name))
+		return replacement
+	}
+	return judged
+}
+
+func chooseGuicaiCard(cards []Card, owner, beneficiary *Player, desiredColor string) (Card, int) {
+	wantDesired := owner == beneficiary
+	for idx, card := range cards {
+		if wantDesired && card.Color == desiredColor {
+			return card, idx
+		}
+		if !wantDesired && card.Color != desiredColor {
+			return card, idx
+		}
+	}
+	return Card{}, -1
+}
+
+func sortCardsForGuanxing(cards []Card) {
+	score := func(card Card) int {
+		switch card.Name {
+		case CardPeach:
+			return 100
+		case CardExNihilo:
+			return 90
+		case CardNegate:
+			return 80
+		case CardSlash:
+			return 70
+		default:
+			return 10
+		}
+	}
+	for i := 0; i < len(cards); i++ {
+		for j := i + 1; j < len(cards); j++ {
+			if score(cards[j]) > score(cards[i]) {
+				cards[i], cards[j] = cards[j], cards[i]
+			}
+		}
+	}
+}
+
 func (r *Room) equipCardLocked(player *Player, card Card) {
 	// Equipping follows the regular Sanguosha rule: replace the current card and move old equipment to discard.
 	switch card.EquipSlot {
@@ -344,6 +522,8 @@ func (r *Room) damageLocked(source, target *Player, amount int, sourceCard *Card
 		Card:   sourceCard,
 		Amount: amount,
 	})
+	r.resolveFankuiLocked(target, source)
+	r.resolveYijiLocked(target)
 
 	if target.HP <= 0 {
 		if r.tryRescueDyingLocked(target) {
@@ -388,6 +568,17 @@ func (r *Room) tryRescueDyingLocked(target *Player) bool {
 		}
 	}
 	return true
+}
+
+// alivePlayersLocked 返回当前仍存活的角色列表。
+func (r *Room) alivePlayersLocked() []*Player {
+	players := make([]*Player, 0, len(r.Players))
+	for _, player := range r.Players {
+		if player != nil && player.HP > 0 {
+			players = append(players, player)
+		}
+	}
+	return players
 }
 
 func (r *Room) discardCardLocked(card Card) {
@@ -556,11 +747,28 @@ func (r *Room) consumeDodgeLocked(player *Player, sourceCard *Card) (Card, bool)
 		return r.removeCardByIndexLocked(player, idx), true
 	}
 
+	if hasSkill(player, SkillQingguo) {
+		for idx, card := range player.Hand {
+			if card.Color == ColorBlack {
+				converted := r.removeCardByIndexLocked(player, idx)
+				converted.Name = CardDodge
+				r.appendLogLocked(fmt.Sprintf("%s used qingguo to treat a black card as shan", player.Name))
+				return converted, true
+			}
+		}
+	}
+
 	if hasSkill(player, SkillLongdan) {
 		if _, idx := findCardByName(player.Hand, CardSlash); idx >= 0 {
 			converted := r.removeCardByIndexLocked(player, idx)
 			converted.Name = CardDodge
 			return converted, true
+		}
+	}
+
+	if hasSkill(player, SkillHujia) {
+		if dodge, ok := r.consumeHujiaAssistLocked(player); ok {
+			return dodge, true
 		}
 	}
 
@@ -584,6 +792,43 @@ func (r *Room) consumeDodgeLocked(player *Player, sourceCard *Card) (Card, bool)
 		}
 	}
 
+	return Card{}, false
+}
+
+// consumeHujiaAssistLocked 允许其他魏势力角色替曹操打出闪。
+func (r *Room) consumeHujiaAssistLocked(caocao *Player) (Card, bool) {
+	for _, player := range r.Players {
+		if player == nil || player.ID == caocao.ID || player.Faction != FactionWei {
+			continue
+		}
+		if dodge, ok := r.consumeDodgeLockedWithoutHujiaLocked(player); ok {
+			r.appendLogLocked(fmt.Sprintf("%s responded with hujia for %s", player.Name, caocao.Name))
+			return dodge, true
+		}
+	}
+	return Card{}, false
+}
+
+func (r *Room) consumeDodgeLockedWithoutHujiaLocked(player *Player) (Card, bool) {
+	if _, idx := findCardByName(player.Hand, CardDodge); idx >= 0 {
+		return r.removeCardByIndexLocked(player, idx), true
+	}
+	if hasSkill(player, SkillQingguo) {
+		for idx, card := range player.Hand {
+			if card.Color == ColorBlack {
+				converted := r.removeCardByIndexLocked(player, idx)
+				converted.Name = CardDodge
+				return converted, true
+			}
+		}
+	}
+	if hasSkill(player, SkillLongdan) {
+		if _, idx := findCardByName(player.Hand, CardSlash); idx >= 0 {
+			converted := r.removeCardByIndexLocked(player, idx)
+			converted.Name = CardDodge
+			return converted, true
+		}
+	}
 	return Card{}, false
 }
 

@@ -55,6 +55,19 @@ const (
 	SkillLongdan   = "longdan"
 	SkillZhiheng   = "zhiheng"
 	SkillJianxiong = "jianxiong"
+	SkillRende     = "rende"
+	SkillPaoxiao   = "paoxiao"
+	SkillGuanxing  = "guanxing"
+	SkillKongcheng = "kongcheng"
+	SkillTieqi     = "tieqi"
+	SkillJizhi     = "jizhi"
+	SkillQicai     = "qicai"
+	SkillHujia     = "hujia"
+	SkillFankui    = "fankui"
+	SkillGuicai    = "guicai"
+	SkillYiji      = "yiji"
+	SkillQingguo   = "qingguo"
+	SkillLuoshen   = "luoshen"
 )
 
 type Card struct {
@@ -78,12 +91,15 @@ type Equipment struct {
 type PlayerFlags struct {
 	ZhihengUsed bool `json:"zhiheng_used"`
 	SlashUsed   int  `json:"slash_used"`
+	RendeGiven  int  `json:"rende_given"`
+	RendeHealed bool `json:"rende_healed"`
 }
 
 type Player struct {
 	ID        string          `json:"id"`
 	Name      string          `json:"name"`
 	HeroID    string          `json:"hero_id"`
+	Faction   string          `json:"faction"`
 	Seat      int             `json:"seat"`
 	HP        int             `json:"hp"`
 	MaxHP     int             `json:"max_hp"`
@@ -146,6 +162,7 @@ type playerSnapshot struct {
 	ID        string      `json:"id"`
 	Name      string      `json:"name"`
 	HeroID    string      `json:"hero_id"`
+	Faction   string      `json:"faction"`
 	Seat      int         `json:"seat"`
 	HP        int         `json:"hp"`
 	MaxHP     int         `json:"max_hp"`
