@@ -38,6 +38,7 @@ const (
 	CardSlash        = "sha"
 	CardDodge        = "shan"
 	CardPeach        = "tao"
+	CardWine         = "jiu"
 	CardDuel         = "juedou"
 	CardBarbarian    = "nanman"
 	CardArrowBarrage = "wanjian"
@@ -95,6 +96,7 @@ type PlayerFlags struct {
 	SlashUsed   int  `json:"slash_used"`
 	RendeGiven  int  `json:"rende_given"`
 	RendeHealed bool `json:"rende_healed"`
+	WineActive  bool `json:"wine_active"`
 }
 
 type Player struct {
@@ -188,7 +190,9 @@ type PendingResponse struct {
 	TargetID       string    `json:"target_id"`
 	EffectTargetID string    `json:"effect_target_id,omitempty"`
 	Card           Card      `json:"card"`
+	Damage         int       `json:"damage"`
 	RespondWith    string    `json:"respond_with"`
+	NegateCount    int       `json:"negate_count,omitempty"`
 	ExpiresAt      time.Time `json:"expires_at"`
 	Undodgeable    bool      `json:"undodgeable,omitempty"`
 }

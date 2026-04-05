@@ -51,19 +51,24 @@ func buildCardForRank(index int, suit string, rank int) Card {
 	case rank == 5:
 		return Card{Name: CardPeach, Type: CardTypeBasic}
 	case rank == 6:
-		return Card{Name: CardDuel, Type: CardTypeTrick}
+		return Card{Name: CardWine, Type: CardTypeBasic}
 	case rank == 7:
-		return Card{Name: CardBarbarian, Type: CardTypeTrick}
+		return Card{Name: CardDuel, Type: CardTypeTrick}
 	case rank == 8:
-		return Card{Name: CardArrowBarrage, Type: CardTypeTrick}
+		return Card{Name: CardBarbarian, Type: CardTypeTrick}
 	case rank == 9:
-		return Card{Name: CardExNihilo, Type: CardTypeTrick}
+		return Card{Name: CardArrowBarrage, Type: CardTypeTrick}
 	case rank == 10:
-		return Card{Name: CardDismantle, Type: CardTypeTrick}
+		return Card{Name: CardExNihilo, Type: CardTypeTrick}
 	case rank == 11:
-		return Card{Name: CardSnatch, Type: CardTypeTrick}
+		return Card{Name: CardDismantle, Type: CardTypeTrick}
 	case rank == 12:
-		return Card{Name: CardNegate, Type: CardTypeTrick}
+		if suit == SuitHeart || suit == SuitDiamond {
+			return Card{Name: CardNegate, Type: CardTypeTrick}
+		}
+		return Card{Name: CardSnatch, Type: CardTypeTrick}
+	case rank == 13:
+		return buildEquipCard(index, suit, rank)
 	default:
 		return buildEquipCard(index, suit, rank)
 	}

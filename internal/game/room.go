@@ -79,6 +79,9 @@ func (r *Room) handleActionLocked(player *Player, action wsAction) error {
 	if r.Game.WinnerID != "" {
 		return errors.New("game already finished")
 	}
+	if action.Action == "surrender" {
+		return r.surrenderLocked(player)
+	}
 	if r.Game.Pending != nil {
 		if player.ID != r.Game.Pending.TargetID {
 			return errors.New("waiting for opponent response")
@@ -117,12 +120,32 @@ func (r *Room) handleActionLocked(player *Player, action wsAction) error {
 		if len(player.Hand) <= player.HP {
 			return errors.New("no need to discard")
 		}
-		card, err := r.removeCardFromHandLocked(player, action.CardID)
-		if err != nil {
-			return err
+		cardIDs := action.CardIDs
+		if len(cardIDs) == 0 && action.CardID != "" {
+			cardIDs = []string{action.CardID}
 		}
-		r.discardCardLocked(card)
-		r.appendLogLocked(fmt.Sprintf("%s discarded a card", player.Name))
+		if len(cardIDs) == 0 {
+			return errors.New("please select at least one card to discard")
+		}
+		need := len(player.Hand) - player.HP
+		if len(cardIDs) > need {
+			return errors.New("discard count exceeds required amount")
+		}
+		discarded := make([]Card, 0, len(cardIDs))
+		for _, cardID := range cardIDs {
+			card, err := r.removeCardFromHandLocked(player, cardID)
+			if err != nil {
+				for _, restored := range discarded {
+					player.Hand = append(player.Hand, restored)
+				}
+				return err
+			}
+			discarded = append(discarded, card)
+		}
+		for _, card := range discarded {
+			r.discardCardLocked(card)
+		}
+		r.appendLogLocked(fmt.Sprintf("%s discarded %d card(s)", player.Name, len(discarded)))
 		if len(player.Hand) <= player.HP {
 			r.endTurnLocked()
 		}
@@ -132,6 +155,32 @@ func (r *Room) handleActionLocked(player *Player, action wsAction) error {
 	default:
 		return errors.New("unsupported action")
 	}
+}
+
+// surrenderLocked 允许玩家主动认输，并立即结束当前对局。
+func (r *Room) surrenderLocked(player *Player) error {
+	if r.Game == nil || r.Game.WinnerID != "" {
+		return errors.New("game already finished")
+	}
+	opponent := r.findOpponentLocked(player.ID)
+	if opponent == nil {
+		return errors.New("no opponent available")
+	}
+	if r.pendingTimer != nil {
+		r.pendingTimer.Stop()
+		r.pendingTimer = nil
+	}
+	r.Game.Pending = nil
+	r.Game.WinnerID = opponent.ID
+	r.Game.Phase = PhaseOver
+	r.appendLogLocked(fmt.Sprintf("%s surrendered, %s won the game", player.Name, opponent.Name))
+	if r.Store != nil {
+		_ = r.Store.FinishMatch(r.Game.ID, opponent.ID, opponent.HeroID)
+	}
+	r.pushEventLocked("game_over", map[string]string{
+		"winner_id": opponent.ID,
+	})
+	return nil
 }
 
 func prepareHeroSelectionLocked(room *Room) {
@@ -148,12 +197,12 @@ func prepareHeroSelectionLocked(room *Room) {
 		player.HeroID = ""
 		player.Faction = ""
 		player.HeroReady = false
-		player.HeroPool = randomHeroOptions(3)
 		player.Hand = nil
 		player.Equipment = Equipment{}
 		player.Flags = PlayerFlags{}
 		player.Skills = nil
 	}
+	assignHeroPoolsLocked(room, 3)
 }
 
 func randomHeroOptions(count int) []string {
@@ -164,6 +213,72 @@ func randomHeroOptions(count int) []string {
 		count = len(ids)
 	}
 	return append([]string(nil), ids[:count]...)
+}
+
+// assignHeroPoolsLocked 为房间内玩家分配尽量互不重复的随机选将池。
+func assignHeroPoolsLocked(room *Room, count int) {
+	players := make([]*Player, 0, len(room.Players))
+	for _, player := range room.Players {
+		if player != nil {
+			players = append(players, player)
+		}
+	}
+	if len(players) == 0 {
+		return
+	}
+
+	ids := allHeroIDs()
+	rng := rand.New(rand.NewSource(time.Now().UnixNano()))
+	rng.Shuffle(len(ids), func(i, j int) { ids[i], ids[j] = ids[j], ids[i] })
+
+	totalNeeded := len(players) * count
+	if len(ids) >= totalNeeded {
+		offset := 0
+		for _, player := range players {
+			player.HeroPool = append([]string(nil), ids[offset:offset+count]...)
+			offset += count
+		}
+		return
+	}
+
+	for _, player := range players {
+		pool := make([]string, 0, count)
+		for _, id := range ids {
+			if containsString(pool, id) {
+				continue
+			}
+			alreadyTaken := false
+			for _, other := range players {
+				if other == player {
+					continue
+				}
+				if containsString(other.HeroPool, id) {
+					alreadyTaken = true
+					break
+				}
+			}
+			if alreadyTaken {
+				continue
+			}
+			pool = append(pool, id)
+			if len(pool) == count {
+				break
+			}
+		}
+		if len(pool) < count {
+			extra := randomHeroOptions(count - len(pool))
+			for _, id := range extra {
+				if containsString(pool, id) {
+					continue
+				}
+				pool = append(pool, id)
+				if len(pool) == count {
+					break
+				}
+			}
+		}
+		player.HeroPool = pool
+	}
 }
 
 func (r *Room) chooseHeroLocked(player *Player, heroID string) error {

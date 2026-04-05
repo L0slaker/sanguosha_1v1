@@ -74,6 +74,7 @@ func (r *Room) startTurnLocked() {
 	current.Flags.SlashUsed = 0
 	current.Flags.RendeGiven = 0
 	current.Flags.RendeHealed = false
+	current.Flags.WineActive = false
 	r.Game.Phase = PhaseStart
 	r.appendLogLocked(fmt.Sprintf("%s turn started", current.Name))
 	r.resolveStartPhaseSkillsLocked(current)
@@ -94,6 +95,7 @@ func (r *Room) endTurnLocked() {
 	current := r.findPlayerLocked(r.Game.CurrentTurn)
 	next := r.findOpponentLocked(r.Game.CurrentTurn)
 	if current != nil {
+		current.Flags.WineActive = false
 		r.appendLogLocked(fmt.Sprintf("%s turn ended", current.Name))
 	}
 	if next == nil || r.Game.WinnerID != "" {
@@ -128,7 +130,7 @@ func drawOneLocked(room *Room) (Card, bool) {
 	return card, true
 }
 
-// playCardLocked is the main action entry for the current player's play phase.
+// playCardLocked 是出牌阶段的主入口，负责检查牌的可用性并推进结算。
 func (r *Room) playCardLocked(player *Player, cardID, targetID, treatAs string) error {
 	if r.Game.Phase != PhasePlay {
 		return errors.New("current phase is not play")
@@ -168,12 +170,8 @@ func (r *Room) playCardLocked(player *Player, cardID, targetID, treatAs string) 
 			return errors.New("target out of attack range")
 		}
 		player.Flags.SlashUsed++
-		undodgeable := r.resolveTieqiLocked(player, target)
-		if undodgeable {
-			r.resolveSlashLocked(player, target, card, 0, true)
-			return nil
-		}
-		r.beginSlashResponseLocked(player, target, card)
+		damage := r.consumeSlashDamageBonusLocked(player)
+		r.launchSlashLocked(player, target, card, damage, 0)
 		return nil
 	case CardPeach:
 		if !r.canUsePeachLocked(player) {
@@ -183,6 +181,21 @@ func (r *Room) playCardLocked(player *Player, cardID, targetID, treatAs string) 
 		player.HP++
 		r.discardCardLocked(card)
 		r.appendLogLocked(fmt.Sprintf("%s used peach and recovered 1 HP", player.Name))
+	case CardWine:
+		if player.HP <= 0 {
+			player.HP++
+			r.discardCardLocked(card)
+			r.appendLogLocked(fmt.Sprintf("%s used wine in dying state and recovered 1 HP", player.Name))
+			return nil
+		}
+		if player.Flags.WineActive {
+			player.Hand = append(player.Hand, card)
+			return errors.New("wine effect is already active")
+		}
+		player.Flags.WineActive = true
+		r.discardCardLocked(card)
+		r.appendLogLocked(fmt.Sprintf("%s used wine and the next slash will deal +1 damage", player.Name))
+		return nil
 	case CardDuel:
 		if target == nil || target.ID == player.ID {
 			player.Hand = append(player.Hand, card)
@@ -249,12 +262,25 @@ func (r *Room) canUseSlashLocked(player *Player) bool {
 	return player.Flags.SlashUsed < 1
 }
 
-// resolveSlashLocked handles dodge, armor checks, follow-up weapon effects, and damage.
-func (r *Room) resolveSlashLocked(attacker, target *Player, slash Card, depth int, undodgeable bool) {
+// resolveSlashLocked 处理【杀】的完整结算，包括防具、生效与追击。
+// launchSlashLocked 统一处理一次【杀】的发起流程，确保追击也会走完整判定和响应逻辑。
+func (r *Room) launchSlashLocked(attacker, target *Player, slash Card, damage int, depth int) {
+	undodgeable := r.resolveTieqiLocked(attacker, target)
+	if undodgeable {
+		r.resolveSlashLocked(attacker, target, slash, damage, depth, true)
+		return
+	}
+	r.beginSlashResponseLocked(attacker, target, slash, damage, depth)
+}
+
+func (r *Room) resolveSlashLocked(attacker, target *Player, slash Card, damage int, depth int, undodgeable bool) {
 	r.discardCardLocked(slash)
 	if target.Equipment.Armor != nil && target.Equipment.Armor.Name == CardRenwang && slash.Color == ColorBlack {
 		r.appendLogLocked(fmt.Sprintf("%s's renwang shield nullified a black slash", target.Name))
 		return
+	}
+	if damage <= 0 {
+		damage = 1
 	}
 
 	if !undodgeable {
@@ -263,7 +289,7 @@ func (r *Room) resolveSlashLocked(attacker, target *Player, slash Card, depth in
 			if attacker.Equipment.Weapon != nil && attacker.Equipment.Weapon.Name == CardQinglong && depth < 6 {
 				if followUp, ok := r.consumeSlashLocked(attacker, true); ok {
 					r.appendLogLocked(fmt.Sprintf("%s triggered qinglong blade for a follow-up slash", attacker.Name))
-					r.resolveSlashLocked(attacker, target, followUp, depth+1, false)
+					r.launchSlashLocked(attacker, target, followUp, 1, depth+1)
 				}
 			}
 			return
@@ -272,10 +298,11 @@ func (r *Room) resolveSlashLocked(attacker, target *Player, slash Card, depth in
 		r.appendLogLocked(fmt.Sprintf("%s's tieqi made the slash unavoidable", attacker.Name))
 	}
 
-	r.damageLocked(attacker, target, 1, &slash)
+	r.damageLocked(attacker, target, damage, &slash)
 }
 
-func (r *Room) beginSlashResponseLocked(attacker, target *Player, slash Card) {
+// beginSlashResponseLocked 创建【杀】的响应窗口，让目标决定是否出【闪】。
+func (r *Room) beginSlashResponseLocked(attacker, target *Player, slash Card, damage int, depth int) {
 	r.discardCardLocked(slash)
 	r.appendLogLocked(fmt.Sprintf("%s used slash on %s and is waiting for shan", attacker.Name, target.Name))
 	r.setPendingResponseLocked(&PendingResponse{
@@ -285,8 +312,9 @@ func (r *Room) beginSlashResponseLocked(attacker, target *Player, slash Card) {
 		TargetID:       target.ID,
 		EffectTargetID: target.ID,
 		Card:           slash,
+		Damage:         damage,
 		RespondWith:    CardDodge,
-		ExpiresAt:      time.Now().Add(10 * time.Second),
+		NegateCount:    depth,
 	})
 }
 
@@ -308,10 +336,11 @@ func (r *Room) beginTrickResponseLocked(source, target *Player, card Card) {
 		EffectTargetID: targetIDOrEmpty(target),
 		Card:           card,
 		RespondWith:    CardNegate,
-		ExpiresAt:      time.Now().Add(10 * time.Second),
+		NegateCount:    0,
 	})
 }
 
+// setPendingResponseLocked 保存当前响应窗口，并启动 10 秒超时结算。
 func (r *Room) setPendingResponseLocked(pending *PendingResponse) {
 	if r.Game == nil {
 		return
@@ -326,7 +355,9 @@ func (r *Room) setPendingResponseLocked(pending *PendingResponse) {
 	}
 
 	pendingID := pending.ID
-	r.pendingTimer = time.AfterFunc(10*time.Second, func() {
+	timeout := r.pendingTimeoutLocked(pending)
+	pending.ExpiresAt = time.Now().Add(timeout)
+	r.pendingTimer = time.AfterFunc(timeout, func() {
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		if r.Game == nil || r.Game.Pending == nil || r.Game.Pending.ID != pendingID {
@@ -365,6 +396,16 @@ func (r *Room) respondCardLocked(player *Player, cardID, treatAs string) error {
 	if err != nil {
 		return err
 	}
+	if pending.Kind == "rescue" {
+		if card.Name != CardPeach && card.Name != CardWine {
+			player.Hand = append(player.Hand, card)
+			return errors.New("only peach or wine can be used to rescue a dying player")
+		}
+		r.discardCardLocked(card)
+		r.appendLogLocked(fmt.Sprintf("%s responded with %s", player.Name, card.Name))
+		r.resolvePendingResponseLocked(true)
+		return nil
+	}
 	if err := r.applyResponseCardConversionLocked(player, &card, pending.RespondWith, treatAs); err != nil {
 		player.Hand = append(player.Hand, card)
 		return err
@@ -376,10 +417,22 @@ func (r *Room) respondCardLocked(player *Player, cardID, treatAs string) error {
 
 	r.discardCardLocked(card)
 	r.appendLogLocked(fmt.Sprintf("%s responded with %s", player.Name, card.Name))
+	if pending.RespondWith == CardNegate {
+		nextResponder := r.findOpponentLocked(player.ID)
+		if nextResponder != nil && pending.NegateCount < 8 {
+			pending.TargetID = nextResponder.ID
+			pending.NegateCount++
+			pending.ExpiresAt = time.Now().Add(10 * time.Second)
+			r.appendLogLocked(fmt.Sprintf("%s may answer wuxie with another wuxie", nextResponder.Name))
+			r.setPendingResponseLocked(pending)
+			return nil
+		}
+	}
 	r.resolvePendingResponseLocked(true)
 	return nil
 }
 
+// resolvePendingResponseLocked 在响应结束后继续推进【杀】、锦囊或 AOE 的后续结算。
 func (r *Room) resolvePendingResponseLocked(responded bool) {
 	if r.Game == nil || r.Game.Pending == nil {
 		return
@@ -393,6 +446,7 @@ func (r *Room) resolvePendingResponseLocked(responded bool) {
 
 	source := r.findPlayerLocked(pending.SourceID)
 	target := r.findPlayerLocked(pending.EffectTargetID)
+	responder := r.findPlayerLocked(pending.TargetID)
 	switch pending.Kind {
 	case "slash":
 		if responded {
@@ -400,22 +454,37 @@ func (r *Room) resolvePendingResponseLocked(responded bool) {
 				if followUp, ok := r.consumeSlashLocked(source, true); ok {
 					r.appendLogLocked(fmt.Sprintf("%s triggered qinglong blade for a follow-up slash", source.Name))
 					if pending.Undodgeable {
-						r.resolveSlashLocked(source, target, followUp, 1, true)
+						r.resolveSlashLocked(source, target, followUp, 1, 1, true)
 					} else {
-						r.beginSlashResponseLocked(source, target, followUp)
+						r.launchSlashLocked(source, target, followUp, 1, maxInt(pending.NegateCount, 0)+1)
 					}
 				}
 			}
 			return
 		}
-		r.damageLocked(source, target, 1, &pending.Card)
+		r.damageLocked(source, target, maxInt(pending.Damage, 1), &pending.Card)
 	case "trick":
-		r.resolveTrickEffectLocked(source, target, pending.Card, responded)
+		negated := responded || pending.NegateCount%2 == 1
+		r.resolveTrickEffectLocked(source, target, pending.Card, negated)
 	case "aoe":
 		if responded {
 			return
 		}
-		r.damageLocked(source, target, 1, &pending.Card)
+		r.damageLocked(source, target, maxInt(pending.Damage, 1), &pending.Card)
+	case "rescue":
+		if responded && target != nil && responder != nil {
+			target.HP++
+			r.appendLogLocked(fmt.Sprintf("%s used a rescue card on %s", responder.Name, target.Name))
+			if target.HP > 0 {
+				r.appendLogLocked(fmt.Sprintf("%s was rescued from dying", target.Name))
+				return
+			}
+			r.continueDyingRescueLocked(target, source, pending.NegateCount)
+			return
+		}
+		if target != nil {
+			r.continueDyingRescueLocked(target, source, pending.NegateCount+1)
+		}
 	}
 }
 
@@ -518,8 +587,8 @@ func (r *Room) beginAOEResponseLocked(source, target *Player, card Card, respons
 		TargetID:       target.ID,
 		EffectTargetID: target.ID,
 		Card:           card,
+		Damage:         1,
 		RespondWith:    responseName,
-		ExpiresAt:      time.Now().Add(10 * time.Second),
 	})
 }
 
@@ -765,26 +834,12 @@ func (r *Room) damageLocked(source, target *Player, amount int, sourceCard *Card
 	r.resolveYijiLocked(target)
 
 	if target.HP <= 0 {
-		if r.tryRescueDyingLocked(target) {
-			return
-		}
-		if source != nil {
-			r.Game.WinnerID = source.ID
-			r.appendLogLocked(fmt.Sprintf("%s won the game", source.Name))
-			if r.Store != nil {
-				_ = r.Store.FinishMatch(r.Game.ID, source.ID, source.HeroID)
-			}
-		} else {
-			r.appendLogLocked(fmt.Sprintf("%s was defeated", target.Name))
-		}
-		r.Game.Phase = PhaseOver
-		r.pushEventLocked("game_over", map[string]string{
-			"winner_id": r.Game.WinnerID,
-		})
+		r.beginDyingRescueLocked(target, source)
 	}
 }
 
 // tryRescueDyingLocked 鍦ㄦ繏姝绘椂鎸夊骇浣嶉『搴忚嚜鍔ㄥ鎵炬鏉ユ晳鎻淬€?
+// tryRescueDyingLocked 在濒死时依次尝试使用【桃】或【酒】救人。
 func (r *Room) tryRescueDyingLocked(target *Player) bool {
 	if target == nil {
 		return false
@@ -804,6 +859,13 @@ func (r *Room) tryRescueDyingLocked(target *Player) bool {
 				rescued = true
 				break
 			}
+			if wine, ok := r.consumeWineForDyingLocked(candidate); ok {
+				target.HP++
+				r.discardCardLocked(wine)
+				r.appendLogLocked(fmt.Sprintf("%s used wine to save %s", candidate.Name, target.Name))
+				rescued = true
+				break
+			}
 		}
 		if !rescued {
 			return false
@@ -813,6 +875,65 @@ func (r *Room) tryRescueDyingLocked(target *Player) bool {
 }
 
 // alivePlayersLocked 杩斿洖褰撳墠浠嶅瓨娲荤殑瑙掕壊鍒楄〃銆?
+// beginDyingRescueLocked 在角色濒死时发起逐个求桃响应。
+func (r *Room) beginDyingRescueLocked(target, source *Player) {
+	if target == nil {
+		return
+	}
+	r.appendLogLocked(fmt.Sprintf("%s is dying and is asking for peach", target.Name))
+	r.continueDyingRescueLocked(target, source, 0)
+}
+
+// continueDyingRescueLocked 按顺序向可救援角色发起响应窗口。
+func (r *Room) continueDyingRescueLocked(target, source *Player, responderIndex int) {
+	if target == nil || target.HP > 0 {
+		return
+	}
+	responders := append([]*Player{target}, r.otherPlayersInOrderLocked(target.ID)...)
+	if responderIndex < 0 {
+		responderIndex = 0
+	}
+	if responderIndex >= len(responders) {
+		r.finishDefeatLocked(source, target)
+		return
+	}
+	responder := responders[responderIndex]
+	if responder == nil {
+		r.continueDyingRescueLocked(target, source, responderIndex+1)
+		return
+	}
+	r.appendLogLocked(fmt.Sprintf("%s is waiting for %s to use peach or wine", target.Name, responder.Name))
+	r.setPendingResponseLocked(&PendingResponse{
+		ID:             fmt.Sprintf("pending-%d", time.Now().UnixNano()),
+		Kind:           "rescue",
+		SourceID:       targetIDOrEmpty(source),
+		TargetID:       responder.ID,
+		EffectTargetID: target.ID,
+		RespondWith:    "rescue",
+		NegateCount:    responderIndex,
+	})
+}
+
+// finishDefeatLocked 统一处理角色未被救回时的死亡结算。
+func (r *Room) finishDefeatLocked(source, target *Player) {
+	if r.Game == nil || target == nil || r.Game.WinnerID != "" {
+		return
+	}
+	if source != nil {
+		r.Game.WinnerID = source.ID
+		r.appendLogLocked(fmt.Sprintf("%s won the game", source.Name))
+		if r.Store != nil {
+			_ = r.Store.FinishMatch(r.Game.ID, source.ID, source.HeroID)
+		}
+	} else {
+		r.appendLogLocked(fmt.Sprintf("%s was defeated", target.Name))
+	}
+	r.Game.Phase = PhaseOver
+	r.pushEventLocked("game_over", map[string]string{
+		"winner_id": r.Game.WinnerID,
+	})
+}
+
 func (r *Room) alivePlayersLocked() []*Player {
 	players := make([]*Player, 0, len(r.Players))
 	for _, player := range r.Players {
@@ -1100,6 +1221,133 @@ func (r *Room) applyActiveCardConversionLocked(player *Player, card *Card, treat
 	default:
 		return errors.New("unsupported active card conversion")
 	}
+}
+
+// consumeWineForDyingLocked 会在濒死救援时消耗一张【酒】。
+func (r *Room) consumeWineForDyingLocked(player *Player) (Card, bool) {
+	if _, idx := findCardByName(player.Hand, CardWine); idx >= 0 {
+		return r.removeCardByIndexLocked(player, idx), true
+	}
+	return Card{}, false
+}
+
+// consumeSlashDamageBonusLocked 会在下一张【杀】结算前结清【酒】带来的伤害加成。
+func (r *Room) consumeSlashDamageBonusLocked(player *Player) int {
+	if player != nil && player.Flags.WineActive {
+		player.Flags.WineActive = false
+		return 2
+	}
+	return 1
+}
+
+// pendingTimeoutLocked 根据当前响应者是否真的有可用牌，决定等待 10 秒还是快速跳过 2 秒。
+func (r *Room) pendingTimeoutLocked(pending *PendingResponse) time.Duration {
+	if pending == nil {
+		return 10 * time.Second
+	}
+	if r.canRespondToPendingLocked(pending) {
+		return 10 * time.Second
+	}
+	return 2 * time.Second
+}
+
+// canRespondToPendingLocked 判断当前响应者是否具备可打出的响应牌或可触发的防具效果。
+func (r *Room) canRespondToPendingLocked(pending *PendingResponse) bool {
+	if pending == nil {
+		return false
+	}
+	player := r.findPlayerLocked(pending.TargetID)
+	if player == nil {
+		return false
+	}
+
+	switch pending.Kind {
+	case "rescue":
+		return hasCardByName(player.Hand, CardPeach) || hasCardByName(player.Hand, CardWine)
+	}
+
+	switch pending.RespondWith {
+	case CardNegate:
+		return hasCardByName(player.Hand, CardNegate)
+	case CardSlash:
+		if hasCardByName(player.Hand, CardSlash) {
+			return true
+		}
+		if hasSkill(player, SkillLongdan) && hasCardByName(player.Hand, CardDodge) {
+			return true
+		}
+		if hasSkill(player, SkillWusheng) {
+			for _, card := range player.Hand {
+				if card.Color == ColorRed && card.Type != CardTypeEquip {
+					return true
+				}
+			}
+		}
+	case CardDodge:
+		if hasCardByName(player.Hand, CardDodge) {
+			return true
+		}
+		if hasSkill(player, SkillQingguo) {
+			for _, card := range player.Hand {
+				if card.Color == ColorBlack {
+					return true
+				}
+			}
+		}
+		if hasSkill(player, SkillLongdan) && hasCardByName(player.Hand, CardSlash) {
+			return true
+		}
+		if hasSkill(player, SkillHujia) && r.canHujiaAssistLocked(player) {
+			return true
+		}
+		if player.Equipment.Armor != nil && player.Equipment.Armor.Name == CardBagua {
+			return true
+		}
+	}
+	return false
+}
+
+func hasCardByName(cards []Card, name string) bool {
+	_, idx := findCardByName(cards, name)
+	return idx >= 0
+}
+
+func (r *Room) canHujiaAssistLocked(caocao *Player) bool {
+	for _, player := range r.Players {
+		if player == nil || player.ID == caocao.ID || player.Faction != FactionWei {
+			continue
+		}
+		if _, ok := r.consumeDodgeLockedWithoutHujiaProbe(player); ok {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *Room) consumeDodgeLockedWithoutHujiaProbe(player *Player) (Card, bool) {
+	if _, idx := findCardByName(player.Hand, CardDodge); idx >= 0 {
+		return player.Hand[idx], true
+	}
+	if hasSkill(player, SkillQingguo) {
+		for _, card := range player.Hand {
+			if card.Color == ColorBlack {
+				return card, true
+			}
+		}
+	}
+	if hasSkill(player, SkillLongdan) {
+		if _, idx := findCardByName(player.Hand, CardSlash); idx >= 0 {
+			return player.Hand[idx], true
+		}
+	}
+	return Card{}, false
+}
+
+func maxInt(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
 }
 
 func findCardByName(cards []Card, name string) (Card, int) {
