@@ -3,6 +3,8 @@ package game
 import (
 	"errors"
 	"fmt"
+	"math/rand"
+	"time"
 
 	"github.com/gorilla/websocket"
 )
@@ -22,12 +24,13 @@ func (r *Room) attachConnection(playerID string, conn *websocket.Conn) (*Player,
 	}
 	player.Conn = conn
 	player.IsOnline = true
-	r.appendLogLocked(fmt.Sprintf("%s connected", player.Name))
+	if r.Game != nil {
+		r.appendLogLocked(fmt.Sprintf("%s connected", player.Name))
+	}
 	return player, nil
 }
 
-// readLoop keeps the room authoritative: every action comes through here,
-// is validated under the room lock, then broadcasts the resulting state.
+// readLoop keeps the room authoritative: every action comes through here.
 func (r *Room) readLoop(player *Player) {
 	defer func() {
 		r.mu.Lock()
@@ -36,7 +39,9 @@ func (r *Room) readLoop(player *Player) {
 		}
 		player.Conn = nil
 		player.IsOnline = false
-		r.appendLogLocked(fmt.Sprintf("%s disconnected", player.Name))
+		if r.Game != nil {
+			r.appendLogLocked(fmt.Sprintf("%s disconnected", player.Name))
+		}
 		r.pushStateToAllLocked()
 		r.mu.Unlock()
 	}()
@@ -58,11 +63,34 @@ func (r *Room) readLoop(player *Player) {
 }
 
 func (r *Room) handleActionLocked(player *Player, action wsAction) error {
+	switch action.Action {
+	case "choose_hero":
+		return r.chooseHeroLocked(player, action.CardID)
+	case "restart_game":
+		return r.restartLocked(player)
+	}
+
+	if r.Status == RoomPicking {
+		return errors.New("waiting for hero selection")
+	}
 	if r.Game == nil {
 		return errors.New("game not started")
 	}
 	if r.Game.WinnerID != "" {
 		return errors.New("game already finished")
+	}
+	if r.Game.Pending != nil {
+		if player.ID != r.Game.Pending.TargetID {
+			return errors.New("waiting for opponent response")
+		}
+		switch action.Action {
+		case "respond_card":
+			return r.respondCardLocked(player, action.CardID, action.TreatAs)
+		case "skip_response":
+			return r.skipResponseLocked(player)
+		default:
+			return errors.New("you must resolve the current response window first")
+		}
 	}
 	if player.ID != r.Game.CurrentTurn {
 		return errors.New("not your turn")
@@ -70,7 +98,7 @@ func (r *Room) handleActionLocked(player *Player, action wsAction) error {
 
 	switch action.Action {
 	case "play_card":
-		return r.playCardLocked(player, action.CardID, action.TargetID)
+		return r.playCardLocked(player, action.CardID, action.TargetID, action.TreatAs)
 	case "skill_zhiheng":
 		return r.zhihengLocked(player, action.CardIDs)
 	case "skill_rende":
@@ -99,9 +127,92 @@ func (r *Room) handleActionLocked(player *Player, action wsAction) error {
 			r.endTurnLocked()
 		}
 		return nil
+	case "respond_card", "skip_response":
+		return errors.New("there is no pending response")
 	default:
 		return errors.New("unsupported action")
 	}
+}
+
+func prepareHeroSelectionLocked(room *Room) {
+	room.Status = RoomPicking
+	if room.pendingTimer != nil {
+		room.pendingTimer.Stop()
+		room.pendingTimer = nil
+	}
+	room.Game = nil
+	for _, player := range room.Players {
+		if player == nil {
+			continue
+		}
+		player.HeroID = ""
+		player.Faction = ""
+		player.HeroReady = false
+		player.HeroPool = randomHeroOptions(3)
+		player.Hand = nil
+		player.Equipment = Equipment{}
+		player.Flags = PlayerFlags{}
+		player.Skills = nil
+	}
+}
+
+func randomHeroOptions(count int) []string {
+	ids := allHeroIDs()
+	rng := rand.New(rand.NewSource(time.Now().UnixNano()))
+	rng.Shuffle(len(ids), func(i, j int) { ids[i], ids[j] = ids[j], ids[i] })
+	if count > len(ids) {
+		count = len(ids)
+	}
+	return append([]string(nil), ids[:count]...)
+}
+
+func (r *Room) chooseHeroLocked(player *Player, heroID string) error {
+	if r.Status != RoomPicking {
+		return errors.New("room is not in hero selection")
+	}
+	if !containsString(player.HeroPool, heroID) {
+		return errors.New("hero is not in your options")
+	}
+
+	profile := getHeroProfile(heroID)
+	player.HeroID = heroID
+	player.Faction = profile.Faction
+	player.MaxHP = profile.MaxHP
+	player.HP = profile.MaxHP
+	player.HeroReady = true
+	player.Skills = buildSkills(heroID)
+
+	if r.allPlayersHeroReadyLocked() {
+		startGameLocked(r)
+	}
+	return nil
+}
+
+func (r *Room) restartLocked(player *Player) error {
+	_ = player
+	if r.Players[0] == nil || r.Players[1] == nil {
+		return errors.New("restart requires two players in room")
+	}
+	prepareHeroSelectionLocked(r)
+	return nil
+}
+
+func (r *Room) allPlayersHeroReadyLocked() bool {
+	for _, player := range r.Players {
+		if player == nil || !player.HeroReady || player.HeroID == "" {
+			return false
+		}
+	}
+	return true
+}
+
+func containsString(values []string, target string) bool {
+	for _, value := range values {
+		if value == target {
+			return true
+		}
+	}
+	return false
 }
 
 func (r *Room) findPlayerLocked(playerID string) *Player {
@@ -157,7 +268,6 @@ func (r *Room) zhihengLocked(player *Player, cardIDs []string) error {
 	return nil
 }
 
-// rendeLocked 把选中的手牌全部交给对手，并在本阶段累计给出第二张牌时回复 1 点体力。
 func (r *Room) rendeLocked(player *Player, cardIDs []string) error {
 	if !hasSkill(player, SkillRende) {
 		return errors.New("current hero does not have rende")
@@ -199,7 +309,10 @@ func (r *Room) appendLogLocked(message string) {
 		return
 	}
 	r.Game.Logs = append(r.Game.Logs, message)
-	if len(r.Game.Logs) > 30 {
-		r.Game.Logs = r.Game.Logs[len(r.Game.Logs)-30:]
+	if len(r.Game.Logs) > 100 {
+		r.Game.Logs = r.Game.Logs[len(r.Game.Logs)-100:]
+	}
+	if r.Store != nil {
+		_ = r.Store.AppendLog(r.Game.ID, len(r.Game.Logs), message)
 	}
 }

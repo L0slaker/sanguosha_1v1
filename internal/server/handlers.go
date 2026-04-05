@@ -19,23 +19,20 @@ type joinRoomResponse struct {
 	Status   string `json:"status"`
 }
 
-// handleCreateRoom 创建内存房间，并把 room_id 返回给前端。
 func (s *Server) handleCreateRoom(c *gin.Context) {
-	room := s.manager.CreateRoom()
+	room := s.gameService.CreateRoom()
 	c.JSON(http.StatusOK, createRoomResponse{RoomID: room.ID})
 }
 
-// handleJoinRoom 根据查询参数把玩家加入指定房间。
 func (s *Server) handleJoinRoom(c *gin.Context) {
 	roomID := c.Query("room_id")
 	name := c.Query("name")
-	heroID := c.Query("hero_id")
-	if roomID == "" || name == "" || heroID == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "room_id, name, hero_id are required"})
+	if roomID == "" || name == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "room_id and name are required"})
 		return
 	}
 
-	player, room, err := s.manager.JoinRoom(roomID, name, heroID)
+	player, room, err := s.gameService.JoinRoom(roomID, name)
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
@@ -49,4 +46,8 @@ func (s *Server) handleJoinRoom(c *gin.Context) {
 		Seat:     player.Seat,
 		Status:   room.Status,
 	})
+}
+
+func (s *Server) handleListHeroes(c *gin.Context) {
+	c.JSON(http.StatusOK, s.heroService.ListHeroes())
 }

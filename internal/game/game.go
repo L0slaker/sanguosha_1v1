@@ -24,11 +24,33 @@ func startGameLocked(room *Room) {
 		player.Faction = profile.Faction
 		player.HP = profile.MaxHP
 		player.MaxHP = profile.MaxHP
+		player.HeroReady = true
+		player.HeroPool = nil
 		player.Hand = nil
 		player.Equipment = Equipment{}
 		player.Flags = PlayerFlags{}
 		player.Skills = buildSkills(player.HeroID)
 		drawCardsLocked(room, player, 4)
+	}
+
+	if room.Store != nil {
+		players := make([]MatchPlayerInfo, 0, 2)
+		for _, player := range room.Players {
+			if player == nil {
+				continue
+			}
+			players = append(players, MatchPlayerInfo{
+				PlayerID: player.ID,
+				Name:     player.Name,
+				HeroID:   player.HeroID,
+				Faction:  player.Faction,
+				Seat:     player.Seat,
+			})
+		}
+		matchID, err := room.Store.CreateMatch(room.ID, players)
+		if err == nil {
+			game.ID = matchID
+		}
 	}
 
 	game.CurrentTurn = room.Players[0].ID
@@ -107,7 +129,7 @@ func drawOneLocked(room *Room) (Card, bool) {
 }
 
 // playCardLocked is the main action entry for the current player's play phase.
-func (r *Room) playCardLocked(player *Player, cardID, targetID string) error {
+func (r *Room) playCardLocked(player *Player, cardID, targetID, treatAs string) error {
 	if r.Game.Phase != PhasePlay {
 		return errors.New("current phase is not play")
 	}
@@ -122,9 +144,9 @@ func (r *Room) playCardLocked(player *Player, cardID, targetID string) error {
 		target = r.findPlayerLocked(targetID)
 	}
 
-	if r.applyWushengOrLongdanLocked(player, &card) {
-		card.Type = CardTypeBasic
-		card.Name = CardSlash
+	if err := r.applyActiveCardConversionLocked(player, &card, treatAs); err != nil {
+		player.Hand = append(player.Hand, card)
+		return err
 	}
 
 	switch card.Name {
@@ -146,7 +168,13 @@ func (r *Room) playCardLocked(player *Player, cardID, targetID string) error {
 			return errors.New("target out of attack range")
 		}
 		player.Flags.SlashUsed++
-		r.resolveSlashLocked(player, target, card, 0, r.resolveTieqiLocked(player, target))
+		undodgeable := r.resolveTieqiLocked(player, target)
+		if undodgeable {
+			r.resolveSlashLocked(player, target, card, 0, true)
+			return nil
+		}
+		r.beginSlashResponseLocked(player, target, card)
+		return nil
 	case CardPeach:
 		if !r.canUsePeachLocked(player) {
 			player.Hand = append(player.Hand, card)
@@ -164,49 +192,24 @@ func (r *Room) playCardLocked(player *Player, cardID, targetID string) error {
 			player.Hand = append(player.Hand, card)
 			return errors.New("target cannot be selected because of kongcheng")
 		}
-		if r.resolveNegateChainLocked(player, target, card) {
-			r.discardCardLocked(card)
-			r.appendLogLocked(fmt.Sprintf("%s's duel was negated", player.Name))
-			return nil
-		}
-		r.discardCardLocked(card)
-		r.resolveJizhiLocked(player)
-		r.appendLogLocked(fmt.Sprintf("%s used duel on %s", player.Name, target.Name))
-		r.resolveDuelRecursiveLocked(target, player, card, 1)
+		r.beginTrickResponseLocked(player, target, card)
+		return nil
 	case CardBarbarian:
-		r.discardCardLocked(card)
-		r.resolveJizhiLocked(player)
-		r.appendLogLocked(fmt.Sprintf("%s used barbarian invasion", player.Name))
-		r.resolveAOELocked(player, card, CardSlash)
+		r.beginTrickResponseLocked(player, target, card)
+		return nil
 	case CardArrowBarrage:
-		r.discardCardLocked(card)
-		r.resolveJizhiLocked(player)
-		r.appendLogLocked(fmt.Sprintf("%s used arrow barrage", player.Name))
-		r.resolveAOELocked(player, card, CardDodge)
+		r.beginTrickResponseLocked(player, target, card)
+		return nil
 	case CardExNihilo:
-		if r.resolveNegateChainLocked(player, player, card) {
-			r.discardCardLocked(card)
-			r.appendLogLocked(fmt.Sprintf("%s's ex nihilo was negated", player.Name))
-			return nil
-		}
-		r.discardCardLocked(card)
-		drawCardsLocked(r, player, 2)
-		r.resolveJizhiLocked(player)
-		r.appendLogLocked(fmt.Sprintf("%s used ex nihilo and drew 2 cards", player.Name))
+		r.beginTrickResponseLocked(player, player, card)
+		return nil
 	case CardDismantle:
 		if target == nil || len(target.Hand) == 0 {
 			player.Hand = append(player.Hand, card)
 			return errors.New("target has no hand cards to dismantle")
 		}
-		if r.resolveNegateChainLocked(player, target, card) {
-			r.discardCardLocked(card)
-			r.appendLogLocked(fmt.Sprintf("%s's dismantle was negated", player.Name))
-			return nil
-		}
-		r.discardCardLocked(card)
-		r.resolveJizhiLocked(player)
-		removed := r.discardRandomHandCardLocked(target)
-		r.appendLogLocked(fmt.Sprintf("%s used dismantle on %s and removed %s", player.Name, target.Name, removed.Name))
+		r.beginTrickResponseLocked(player, target, card)
+		return nil
 	case CardSnatch:
 		if target == nil || len(target.Hand) == 0 {
 			player.Hand = append(player.Hand, card)
@@ -216,16 +219,8 @@ func (r *Room) playCardLocked(player *Player, cardID, targetID string) error {
 			player.Hand = append(player.Hand, card)
 			return errors.New("snatch can only target distance 1")
 		}
-		if r.resolveNegateChainLocked(player, target, card) {
-			r.discardCardLocked(card)
-			r.appendLogLocked(fmt.Sprintf("%s's snatch was negated", player.Name))
-			return nil
-		}
-		r.discardCardLocked(card)
-		r.resolveJizhiLocked(player)
-		stolen := r.takeRandomHandCardLocked(target)
-		player.Hand = append(player.Hand, stolen)
-		r.appendLogLocked(fmt.Sprintf("%s used snatch on %s and took 1 card", player.Name, target.Name))
+		r.beginTrickResponseLocked(player, target, card)
+		return nil
 	default:
 		if card.Type == CardTypeEquip {
 			r.equipCardLocked(player, card)
@@ -238,12 +233,12 @@ func (r *Room) playCardLocked(player *Player, cardID, targetID string) error {
 	return nil
 }
 
-// canUsePeachLocked 判断主动打出桃是否满足规则。
+// canUsePeachLocked 鍒ゆ柇涓诲姩鎵撳嚭妗冩槸鍚︽弧瓒宠鍒欍€?
 func (r *Room) canUsePeachLocked(player *Player) bool {
 	return player != nil && player.HP < player.MaxHP
 }
 
-// canUseSlashLocked 判断当前出牌阶段还能否再主动使用杀。
+// canUseSlashLocked 鍒ゆ柇褰撳墠鍑虹墝闃舵杩樿兘鍚﹀啀涓诲姩浣跨敤鏉€銆?
 func (r *Room) canUseSlashLocked(player *Player) bool {
 	if player == nil {
 		return false
@@ -280,15 +275,259 @@ func (r *Room) resolveSlashLocked(attacker, target *Player, slash Card, depth in
 	r.damageLocked(attacker, target, 1, &slash)
 }
 
+func (r *Room) beginSlashResponseLocked(attacker, target *Player, slash Card) {
+	r.discardCardLocked(slash)
+	r.appendLogLocked(fmt.Sprintf("%s used slash on %s and is waiting for shan", attacker.Name, target.Name))
+	r.setPendingResponseLocked(&PendingResponse{
+		ID:             fmt.Sprintf("pending-%d", time.Now().UnixNano()),
+		Kind:           "slash",
+		SourceID:       attacker.ID,
+		TargetID:       target.ID,
+		EffectTargetID: target.ID,
+		Card:           slash,
+		RespondWith:    CardDodge,
+		ExpiresAt:      time.Now().Add(10 * time.Second),
+	})
+}
+
+func (r *Room) beginTrickResponseLocked(source, target *Player, card Card) {
+	responder := r.findOpponentLocked(source.ID)
+	if responder == nil {
+		r.discardCardLocked(card)
+		r.resolveTrickEffectLocked(source, target, card, false)
+		return
+	}
+
+	r.discardCardLocked(card)
+	r.appendLogLocked(fmt.Sprintf("%s used %s and is waiting for wuxie from %s", source.Name, card.Name, responder.Name))
+	r.setPendingResponseLocked(&PendingResponse{
+		ID:             fmt.Sprintf("pending-%d", time.Now().UnixNano()),
+		Kind:           "trick",
+		SourceID:       source.ID,
+		TargetID:       responder.ID,
+		EffectTargetID: targetIDOrEmpty(target),
+		Card:           card,
+		RespondWith:    CardNegate,
+		ExpiresAt:      time.Now().Add(10 * time.Second),
+	})
+}
+
+func (r *Room) setPendingResponseLocked(pending *PendingResponse) {
+	if r.Game == nil {
+		return
+	}
+	if r.pendingTimer != nil {
+		r.pendingTimer.Stop()
+		r.pendingTimer = nil
+	}
+	r.Game.Pending = pending
+	if pending == nil {
+		return
+	}
+
+	pendingID := pending.ID
+	r.pendingTimer = time.AfterFunc(10*time.Second, func() {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if r.Game == nil || r.Game.Pending == nil || r.Game.Pending.ID != pendingID {
+			return
+		}
+		if responder := r.findPlayerLocked(r.Game.Pending.TargetID); responder != nil {
+			r.appendLogLocked(fmt.Sprintf("%s did not respond in time", responder.Name))
+		}
+		r.resolvePendingResponseLocked(false)
+		r.pushStateToAllLocked()
+	})
+}
+
+func (r *Room) skipResponseLocked(player *Player) error {
+	if r.Game == nil || r.Game.Pending == nil {
+		return errors.New("there is no pending response")
+	}
+	if player.ID != r.Game.Pending.TargetID {
+		return errors.New("you are not the responder")
+	}
+	r.appendLogLocked(fmt.Sprintf("%s chose not to respond", player.Name))
+	r.resolvePendingResponseLocked(false)
+	return nil
+}
+
+func (r *Room) respondCardLocked(player *Player, cardID, treatAs string) error {
+	if r.Game == nil || r.Game.Pending == nil {
+		return errors.New("there is no pending response")
+	}
+	pending := r.Game.Pending
+	if player.ID != pending.TargetID {
+		return errors.New("you are not the responder")
+	}
+
+	card, err := r.removeCardFromHandLocked(player, cardID)
+	if err != nil {
+		return err
+	}
+	if err := r.applyResponseCardConversionLocked(player, &card, pending.RespondWith, treatAs); err != nil {
+		player.Hand = append(player.Hand, card)
+		return err
+	}
+	if card.Name != pending.RespondWith {
+		player.Hand = append(player.Hand, card)
+		return errors.New("selected card cannot be used for this response")
+	}
+
+	r.discardCardLocked(card)
+	r.appendLogLocked(fmt.Sprintf("%s responded with %s", player.Name, card.Name))
+	r.resolvePendingResponseLocked(true)
+	return nil
+}
+
+func (r *Room) resolvePendingResponseLocked(responded bool) {
+	if r.Game == nil || r.Game.Pending == nil {
+		return
+	}
+	pending := r.Game.Pending
+	if r.pendingTimer != nil {
+		r.pendingTimer.Stop()
+		r.pendingTimer = nil
+	}
+	r.Game.Pending = nil
+
+	source := r.findPlayerLocked(pending.SourceID)
+	target := r.findPlayerLocked(pending.EffectTargetID)
+	switch pending.Kind {
+	case "slash":
+		if responded {
+			if source != nil && source.Equipment.Weapon != nil && source.Equipment.Weapon.Name == CardQinglong {
+				if followUp, ok := r.consumeSlashLocked(source, true); ok {
+					r.appendLogLocked(fmt.Sprintf("%s triggered qinglong blade for a follow-up slash", source.Name))
+					if pending.Undodgeable {
+						r.resolveSlashLocked(source, target, followUp, 1, true)
+					} else {
+						r.beginSlashResponseLocked(source, target, followUp)
+					}
+				}
+			}
+			return
+		}
+		r.damageLocked(source, target, 1, &pending.Card)
+	case "trick":
+		r.resolveTrickEffectLocked(source, target, pending.Card, responded)
+	case "aoe":
+		if responded {
+			return
+		}
+		r.damageLocked(source, target, 1, &pending.Card)
+	}
+}
+
+func targetIDOrEmpty(player *Player) string {
+	if player == nil {
+		return ""
+	}
+	return player.ID
+}
+
+func (r *Room) resolveTrickEffectLocked(source, target *Player, card Card, negated bool) {
+	if source == nil {
+		return
+	}
+	if negated {
+		r.appendLogLocked(fmt.Sprintf("%s's %s was negated", source.Name, card.Name))
+		return
+	}
+
+	r.resolveJizhiLocked(source)
+	switch card.Name {
+	case CardDuel:
+		if target == nil {
+			return
+		}
+		r.appendLogLocked(fmt.Sprintf("%s used duel on %s", source.Name, target.Name))
+		r.resolveDuelRecursiveLocked(target, source, card, 1)
+	case CardBarbarian:
+		r.appendLogLocked(fmt.Sprintf("%s used barbarian invasion", source.Name))
+		if target != nil {
+			r.beginAOEResponseLocked(source, target, card, CardSlash)
+		}
+	case CardArrowBarrage:
+		r.appendLogLocked(fmt.Sprintf("%s used arrow barrage", source.Name))
+		if target != nil {
+			r.beginAOEResponseLocked(source, target, card, CardDodge)
+		}
+	case CardExNihilo:
+		drawCardsLocked(r, source, 2)
+		r.appendLogLocked(fmt.Sprintf("%s used ex nihilo and drew 2 cards", source.Name))
+	case CardDismantle:
+		if target == nil || len(target.Hand) == 0 {
+			return
+		}
+		removed := r.discardRandomHandCardLocked(target)
+		r.appendLogLocked(fmt.Sprintf("%s used dismantle on %s and removed %s", source.Name, target.Name, removed.Name))
+	case CardSnatch:
+		if target == nil || len(target.Hand) == 0 {
+			return
+		}
+		stolen := r.takeRandomHandCardLocked(target)
+		source.Hand = append(source.Hand, stolen)
+		r.appendLogLocked(fmt.Sprintf("%s used snatch on %s and took 1 card", source.Name, target.Name))
+	}
+}
+
+func (r *Room) applyResponseCardConversionLocked(player *Player, card *Card, requiredName, treatAs string) error {
+	if card == nil {
+		return errors.New("response card is nil")
+	}
+	if treatAs == "" {
+		return nil
+	}
+	if treatAs != requiredName {
+		return errors.New("response conversion does not match required card")
+	}
+
+	switch requiredName {
+	case CardSlash:
+		if hasSkill(player, SkillLongdan) && card.Name == CardDodge {
+			card.Name = CardSlash
+			card.Type = CardTypeBasic
+			return nil
+		}
+		if hasSkill(player, SkillWusheng) && card.Color == ColorRed && card.Type != CardTypeEquip {
+			card.Name = CardSlash
+			card.Type = CardTypeBasic
+			return nil
+		}
+	case CardDodge:
+		if hasSkill(player, SkillLongdan) && card.Name == CardSlash {
+			card.Name = CardDodge
+			return nil
+		}
+		if hasSkill(player, SkillQingguo) && card.Color == ColorBlack {
+			card.Name = CardDodge
+			return nil
+		}
+	}
+
+	return errors.New("selected card cannot be converted for response")
+}
+
+func (r *Room) beginAOEResponseLocked(source, target *Player, card Card, responseName string) {
+	r.appendLogLocked(fmt.Sprintf("%s is waiting for %s to answer %s with %s", source.Name, target.Name, card.Name, responseName))
+	r.setPendingResponseLocked(&PendingResponse{
+		ID:             fmt.Sprintf("pending-%d", time.Now().UnixNano()),
+		Kind:           "aoe",
+		SourceID:       source.ID,
+		TargetID:       target.ID,
+		EffectTargetID: target.ID,
+		Card:           card,
+		RespondWith:    responseName,
+		ExpiresAt:      time.Now().Add(10 * time.Second),
+	})
+}
+
 // resolveAOELocked processes targets in seat order, which keeps broadcast logs deterministic.
 func (r *Room) resolveAOELocked(source *Player, card Card, responseName string) {
 	for _, target := range r.otherPlayersInOrderLocked(source.ID) {
 		if r.Game.WinnerID != "" {
 			return
-		}
-		if r.resolveNegateChainLocked(source, target, card) {
-			r.appendLogLocked(fmt.Sprintf("%s negated %s for %s", target.Name, card.Name, target.Name))
-			continue
 		}
 
 		var responded bool
@@ -324,7 +563,7 @@ func (r *Room) resolveDuelRecursiveLocked(responder, challenger *Player, duel Ca
 	r.resolveDuelRecursiveLocked(challenger, responder, duel, depth+1)
 }
 
-// resolveStartPhaseSkillsLocked 处理准备阶段自动发动的技能。
+// resolveStartPhaseSkillsLocked 澶勭悊鍑嗗闃舵鑷姩鍙戝姩鐨勬妧鑳姐€?
 func (r *Room) resolveStartPhaseSkillsLocked(player *Player) {
 	if player == nil {
 		return
@@ -337,7 +576,7 @@ func (r *Room) resolveStartPhaseSkillsLocked(player *Player) {
 	}
 }
 
-// resolveGuanxingLocked 简化为自动把高收益牌排到牌堆顶。
+// resolveGuanxingLocked 绠€鍖栦负鑷姩鎶婇珮鏀剁泭鐗屾帓鍒扮墝鍫嗛《銆?
 func (r *Room) resolveGuanxingLocked(player *Player) {
 	count := len(r.alivePlayersLocked())
 	if count > 5 {
@@ -355,7 +594,7 @@ func (r *Room) resolveGuanxingLocked(player *Player) {
 	r.appendLogLocked(fmt.Sprintf("%s used guanxing on top %d cards", player.Name, count))
 }
 
-// resolveLuoshenLocked 持续判定黑色牌并收入手中，直到出现红色判定。
+// resolveLuoshenLocked 鎸佺画鍒ゅ畾榛戣壊鐗屽苟鏀跺叆鎵嬩腑锛岀洿鍒板嚭鐜扮孩鑹插垽瀹氥€?
 func (r *Room) resolveLuoshenLocked(player *Player) {
 	for i := 0; i < 5; i++ {
 		judged, ok := drawOneLocked(r)
@@ -374,7 +613,7 @@ func (r *Room) resolveLuoshenLocked(player *Player) {
 	}
 }
 
-// resolveTieqiLocked 进行铁骑判定，红色则本次杀不可闪避。
+// resolveTieqiLocked 杩涜閾侀獞鍒ゅ畾锛岀孩鑹插垯鏈鏉€涓嶅彲闂伩銆?
 func (r *Room) resolveTieqiLocked(attacker, target *Player) bool {
 	if attacker == nil || target == nil || !hasSkill(attacker, SkillTieqi) {
 		return false
@@ -393,7 +632,7 @@ func (r *Room) resolveTieqiLocked(attacker, target *Player) bool {
 	return false
 }
 
-// resolveJizhiLocked 让黄月英在使用锦囊后额外摸一张牌。
+// resolveJizhiLocked 璁╅粍鏈堣嫳鍦ㄤ娇鐢ㄩ敠鍥婂悗棰濆鎽镐竴寮犵墝銆?
 func (r *Room) resolveJizhiLocked(player *Player) {
 	if player == nil || !hasSkill(player, SkillJizhi) {
 		return
@@ -402,7 +641,7 @@ func (r *Room) resolveJizhiLocked(player *Player) {
 	r.appendLogLocked(fmt.Sprintf("%s triggered jizhi and drew 1 card", player.Name))
 }
 
-// resolveFankuiLocked 让司马懿在受伤后获得伤害来源的一张随机手牌。
+// resolveFankuiLocked 璁╁徃椹嚳鍦ㄥ彈浼ゅ悗鑾峰緱浼ゅ鏉ユ簮鐨勪竴寮犻殢鏈烘墜鐗屻€?
 func (r *Room) resolveFankuiLocked(target, source *Player) {
 	if target == nil || source == nil || !hasSkill(target, SkillFankui) || len(source.Hand) == 0 {
 		return
@@ -412,7 +651,7 @@ func (r *Room) resolveFankuiLocked(target, source *Player) {
 	r.appendLogLocked(fmt.Sprintf("%s triggered fankui and obtained 1 card from %s", target.Name, source.Name))
 }
 
-// resolveYijiLocked 让郭嘉受伤后摸两张牌。
+// resolveYijiLocked 璁╅儹鍢夊彈浼ゅ悗鎽镐袱寮犵墝銆?
 func (r *Room) resolveYijiLocked(target *Player) {
 	if target == nil || !hasSkill(target, SkillYiji) {
 		return
@@ -421,7 +660,7 @@ func (r *Room) resolveYijiLocked(target *Player) {
 	r.appendLogLocked(fmt.Sprintf("%s triggered yiji and drew 2 cards", target.Name))
 }
 
-// applyGuicaiLocked 允许司马懿在判定前替换判定牌。
+// applyGuicaiLocked 鍏佽鍙搁┈鎳垮湪鍒ゅ畾鍓嶆浛鎹㈠垽瀹氱墝銆?
 func (r *Room) applyGuicaiLocked(beneficiary *Player, judged Card, desiredColor string) Card {
 	for _, candidate := range r.alivePlayersLocked() {
 		if !hasSkill(candidate, SkillGuicai) || len(candidate.Hand) == 0 {
@@ -532,6 +771,9 @@ func (r *Room) damageLocked(source, target *Player, amount int, sourceCard *Card
 		if source != nil {
 			r.Game.WinnerID = source.ID
 			r.appendLogLocked(fmt.Sprintf("%s won the game", source.Name))
+			if r.Store != nil {
+				_ = r.Store.FinishMatch(r.Game.ID, source.ID, source.HeroID)
+			}
 		} else {
 			r.appendLogLocked(fmt.Sprintf("%s was defeated", target.Name))
 		}
@@ -542,7 +784,7 @@ func (r *Room) damageLocked(source, target *Player, amount int, sourceCard *Card
 	}
 }
 
-// tryRescueDyingLocked 在濒死时按座位顺序自动寻找桃来救援。
+// tryRescueDyingLocked 鍦ㄦ繏姝绘椂鎸夊骇浣嶉『搴忚嚜鍔ㄥ鎵炬鏉ユ晳鎻淬€?
 func (r *Room) tryRescueDyingLocked(target *Player) bool {
 	if target == nil {
 		return false
@@ -570,7 +812,7 @@ func (r *Room) tryRescueDyingLocked(target *Player) bool {
 	return true
 }
 
-// alivePlayersLocked 返回当前仍存活的角色列表。
+// alivePlayersLocked 杩斿洖褰撳墠浠嶅瓨娲荤殑瑙掕壊鍒楄〃銆?
 func (r *Room) alivePlayersLocked() []*Player {
 	players := make([]*Player, 0, len(r.Players))
 	for _, player := range r.Players {
@@ -699,7 +941,7 @@ func (r *Room) consumeSlashLocked(player *Player, allowWeaponTransform bool) (Ca
 	return Card{}, false
 }
 
-// consumePeachForDyingLocked 只在濒死救援流程里消耗桃。
+// consumePeachForDyingLocked 鍙湪婵掓鏁戞彺娴佺▼閲屾秷鑰楁銆?
 func (r *Room) consumePeachForDyingLocked(player *Player) (Card, bool) {
 	if _, idx := findCardByName(player.Hand, CardPeach); idx >= 0 {
 		return r.removeCardByIndexLocked(player, idx), true
@@ -707,7 +949,7 @@ func (r *Room) consumePeachForDyingLocked(player *Player) (Card, bool) {
 	return Card{}, false
 }
 
-// consumeNegateLocked 从手牌里取出一张无懈可击。
+// consumeNegateLocked 浠庢墜鐗岄噷鍙栧嚭涓€寮犳棤鎳堝彲鍑汇€?
 func (r *Room) consumeNegateLocked(player *Player) (Card, bool) {
 	if _, idx := findCardByName(player.Hand, CardNegate); idx >= 0 {
 		return r.removeCardByIndexLocked(player, idx), true
@@ -715,14 +957,14 @@ func (r *Room) consumeNegateLocked(player *Player) (Card, bool) {
 	return Card{}, false
 }
 
-// resolveNegateChainLocked 实现无懈可击连锁；返回 true 表示原锦囊被抵消。
+// resolveNegateChainLocked 瀹炵幇鏃犳噲鍙嚮杩為攣锛涜繑鍥?true 琛ㄧず鍘熼敠鍥婅鎶垫秷銆?// resolveNegateChainLocked 按锦囊的实际受影响角色确定首个响应者，再依次轮流连锁无懈。
 func (r *Room) resolveNegateChainLocked(source, target *Player, trick Card) bool {
-	if trick.Type != CardTypeTrick {
+	if trick.Type != CardTypeTrick || source == nil {
 		return false
 	}
 
 	current := target
-	if current == nil {
+	if current == nil || current.ID == source.ID {
 		current = r.findOpponentLocked(source.ID)
 	}
 	negated := false
@@ -734,7 +976,7 @@ func (r *Room) resolveNegateChainLocked(source, target *Player, trick Card) bool
 		}
 		r.discardCardLocked(negate)
 		negated = !negated
-		r.appendLogLocked(fmt.Sprintf("%s used wuxie on %s", current.Name, trick.Name))
+		r.appendLogLocked(fmt.Sprintf("%s used wuxie to respond to %s", current.Name, trick.Name))
 		current = r.findOpponentLocked(current.ID)
 	}
 
@@ -795,7 +1037,7 @@ func (r *Room) consumeDodgeLocked(player *Player, sourceCard *Card) (Card, bool)
 	return Card{}, false
 }
 
-// consumeHujiaAssistLocked 允许其他魏势力角色替曹操打出闪。
+// consumeHujiaAssistLocked 鍏佽鍏朵粬榄忓娍鍔涜鑹叉浛鏇规搷鎵撳嚭闂€?
 func (r *Room) consumeHujiaAssistLocked(caocao *Player) (Card, bool) {
 	for _, player := range r.Players {
 		if player == nil || player.ID == caocao.ID || player.Faction != FactionWei {
@@ -832,19 +1074,32 @@ func (r *Room) consumeDodgeLockedWithoutHujiaLocked(player *Player) (Card, bool)
 	return Card{}, false
 }
 
-func (r *Room) applyWushengOrLongdanLocked(player *Player, card *Card) bool {
-	if card == nil {
-		return false
+func (r *Room) applyActiveCardConversionLocked(player *Player, card *Card, treatAs string) error {
+	if card == nil || treatAs == "" {
+		return nil
 	}
-	if hasSkill(player, SkillLongdan) && card.Name == CardDodge {
-		r.appendLogLocked(fmt.Sprintf("%s used longdan to treat shan as sha", player.Name))
-		return true
+
+	switch treatAs {
+	case CardSlash:
+		if card.Name == CardSlash {
+			return nil
+		}
+		if hasSkill(player, SkillLongdan) && card.Name == CardDodge {
+			card.Name = CardSlash
+			card.Type = CardTypeBasic
+			r.appendLogLocked(fmt.Sprintf("%s used longdan to treat shan as sha", player.Name))
+			return nil
+		}
+		if hasSkill(player, SkillWusheng) && card.Color == ColorRed && card.Type != CardTypeEquip {
+			card.Name = CardSlash
+			card.Type = CardTypeBasic
+			r.appendLogLocked(fmt.Sprintf("%s used wusheng to treat a red card as sha", player.Name))
+			return nil
+		}
+		return errors.New("selected card cannot be treated as slash")
+	default:
+		return errors.New("unsupported active card conversion")
 	}
-	if hasSkill(player, SkillWusheng) && card.Color == ColorRed && card.Type != CardTypeEquip {
-		r.appendLogLocked(fmt.Sprintf("%s used wusheng to treat a red card as sha", player.Name))
-		return true
-	}
-	return false
 }
 
 func findCardByName(cards []Card, name string) (Card, int) {

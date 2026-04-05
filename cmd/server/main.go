@@ -7,8 +7,16 @@ import (
 )
 
 func main() {
-	srv := server.NewServer()
-	if err := srv.Run(":8080"); err != nil {
+	cfg, err := server.LoadConfig()
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	srv, err := server.NewServer(cfg)
+	if err != nil {
+		log.Fatal(err)
+	}
+	if err := srv.Run(cfg.Server.Addr); err != nil {
 		log.Fatal(err)
 	}
 }

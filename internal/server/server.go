@@ -6,39 +6,52 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"sanguosha/internal/dao"
 	"sanguosha/internal/game"
+	"sanguosha/internal/service"
 )
 
 type Server struct {
-	engine  *gin.Engine
-	manager *game.Manager
+	engine      *gin.Engine
+	gameService *service.GameService
+	heroService *service.HeroService
 }
 
-// NewServer 初始化 Gin、房间管理器和全部路由。
-func NewServer() *Server {
-	manager := game.NewManager()
-	engine := gin.Default()
+func NewServer(cfg Config) (*Server, error) {
+	db, err := cfg.OpenDB()
+	if err != nil {
+		return nil, err
+	}
+	if err := LoadHeroesIntoMemory(db); err != nil {
+		return nil, err
+	}
 
+	matchDAO, err := dao.NewMatchDAO(db)
+	if err != nil {
+		return nil, err
+	}
+
+	engine := gin.Default()
 	s := &Server{
-		engine:  engine,
-		manager: manager,
+		engine:      engine,
+		gameService: service.NewGameService(matchDAO),
+		heroService: service.NewHeroService(),
 	}
 	s.registerRoutes()
-	return s
+	return s, nil
 }
 
-// Run 启动 HTTP 服务。
 func (s *Server) Run(addr string) error {
 	return s.engine.Run(addr)
 }
 
-// registerRoutes 注册静态文件、页面入口和 API。
 func (s *Server) registerRoutes() {
 	s.engine.Static("/static", filepath.Join("web", "static"))
 	s.engine.GET("/", func(c *gin.Context) {
 		c.File(filepath.Join("web", "static", "index_vue_v3.html"))
 	})
 
+	s.engine.GET("/heroes", s.handleListHeroes)
 	s.engine.POST("/room/create", s.handleCreateRoom)
 	s.engine.POST("/room/join", s.handleJoinRoom)
 	s.engine.GET("/ws", s.handleWS)
@@ -46,3 +59,5 @@ func (s *Server) registerRoutes() {
 		c.JSON(http.StatusOK, gin.H{"ok": true})
 	})
 }
+
+var _ game.MatchStore = (*dao.MatchDAO)(nil)

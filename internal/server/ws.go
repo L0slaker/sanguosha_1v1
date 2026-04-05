@@ -6,7 +6,6 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// handleWS 校验参数后把 HTTP 请求升级为 WebSocket 连接。
 func (s *Server) handleWS(c *gin.Context) {
 	roomID := c.Query("room_id")
 	playerID := c.Query("player_id")
@@ -15,7 +14,7 @@ func (s *Server) handleWS(c *gin.Context) {
 		return
 	}
 
-	if err := s.manager.Connect(c.Writer, c.Request, roomID, playerID); err != nil {
+	if err := s.gameService.Connect(c.Writer, c.Request, roomID, playerID); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 	}
 }

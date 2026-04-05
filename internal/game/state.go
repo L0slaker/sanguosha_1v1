@@ -35,6 +35,7 @@ func (r *Room) buildStateLocked(playerID string) statePayload {
 	var opponentSnapshot *playerSnapshot
 	if opponent != nil {
 		snapshot := toSnapshot(opponent)
+		snapshot.HeroPool = nil
 		opponentSnapshot = &snapshot
 	}
 
@@ -52,6 +53,7 @@ func (r *Room) buildStateLocked(playerID string) statePayload {
 		payload.DiscardPile = len(r.Game.DiscardPile)
 		payload.Logs = append(payload.Logs, r.Game.Logs...)
 		payload.WinnerID = r.Game.WinnerID
+		payload.Pending = r.Game.Pending
 	}
 	return payload
 }
@@ -68,6 +70,8 @@ func toSnapshot(player *Player) playerSnapshot {
 		Name:      player.Name,
 		HeroID:    player.HeroID,
 		Faction:   player.Faction,
+		HeroPool:  append([]string(nil), player.HeroPool...),
+		HeroReady: player.HeroReady,
 		Seat:      player.Seat,
 		HP:        player.HP,
 		MaxHP:     player.MaxHP,

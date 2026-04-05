@@ -36,6 +36,31 @@ go run ./cmd/server
 
 Open `http://localhost:8080`.
 
+## Config
+
+The server now reads database and listen settings from `config/config.json`.
+
+Example:
+
+```json
+{
+  "server": {
+    "addr": ":8080"
+  },
+  "mysql": {
+    "enabled": false,
+    "dsn": "",
+    "host": "127.0.0.1",
+    "port": 3306,
+    "user": "root",
+    "password": "",
+    "database": "sanguosha"
+  }
+}
+```
+
+Set `mysql.enabled` to `true` and fill either `dsn` or `host/user/password/database`.
+
 ## Supported Features
 
 - Room create / join / WebSocket reconnect

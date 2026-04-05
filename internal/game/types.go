@@ -2,12 +2,14 @@ package game
 
 import (
 	"sync"
+	"time"
 
 	"github.com/gorilla/websocket"
 )
 
 const (
 	RoomWaiting = "waiting"
+	RoomPicking = "picking"
 	RoomPlaying = "playing"
 
 	PhaseStart   = "start"
@@ -100,6 +102,8 @@ type Player struct {
 	Name      string          `json:"name"`
 	HeroID    string          `json:"hero_id"`
 	Faction   string          `json:"faction"`
+	HeroPool  []string        `json:"hero_pool"`
+	HeroReady bool            `json:"hero_ready"`
 	Seat      int             `json:"seat"`
 	HP        int             `json:"hp"`
 	MaxHP     int             `json:"max_hp"`
@@ -112,21 +116,39 @@ type Player struct {
 }
 
 type Room struct {
-	mu          sync.RWMutex
-	ID          string
-	Players     [2]*Player
-	Status      string
-	Game        *Game
-	Broadcaster *Broadcaster
+	mu           sync.RWMutex
+	ID           string
+	Players      [2]*Player
+	Status       string
+	Game         *Game
+	Broadcaster  *Broadcaster
+	Store        MatchStore
+	pendingTimer *time.Timer
 }
 
 type Game struct {
+	ID          int64
 	Deck        []Card
 	DiscardPile []Card
 	CurrentTurn string
 	Phase       string
 	WinnerID    string
 	Logs        []string
+	Pending     *PendingResponse
+}
+
+type MatchStore interface {
+	CreateMatch(roomID string, players []MatchPlayerInfo) (int64, error)
+	AppendLog(matchID int64, seq int, content string) error
+	FinishMatch(matchID int64, winnerID string, winnerHero string) error
+}
+
+type MatchPlayerInfo struct {
+	PlayerID string
+	Name     string
+	HeroID   string
+	Faction  string
+	Seat     int
 }
 
 type EventContext struct {
@@ -156,6 +178,19 @@ type wsAction struct {
 	CardID   string   `json:"card_id"`
 	CardIDs  []string `json:"card_ids"`
 	TargetID string   `json:"target_id"`
+	TreatAs  string   `json:"treat_as,omitempty"`
+}
+
+type PendingResponse struct {
+	ID             string    `json:"id"`
+	Kind           string    `json:"kind"`
+	SourceID       string    `json:"source_id"`
+	TargetID       string    `json:"target_id"`
+	EffectTargetID string    `json:"effect_target_id,omitempty"`
+	Card           Card      `json:"card"`
+	RespondWith    string    `json:"respond_with"`
+	ExpiresAt      time.Time `json:"expires_at"`
+	Undodgeable    bool      `json:"undodgeable,omitempty"`
 }
 
 type playerSnapshot struct {
@@ -163,6 +198,8 @@ type playerSnapshot struct {
 	Name      string      `json:"name"`
 	HeroID    string      `json:"hero_id"`
 	Faction   string      `json:"faction"`
+	HeroPool  []string    `json:"hero_pool,omitempty"`
+	HeroReady bool        `json:"hero_ready"`
 	Seat      int         `json:"seat"`
 	HP        int         `json:"hp"`
 	MaxHP     int         `json:"max_hp"`
@@ -174,15 +211,16 @@ type playerSnapshot struct {
 }
 
 type statePayload struct {
-	RoomID      string          `json:"room_id"`
-	RoomStatus  string          `json:"room_status"`
-	Self        playerSnapshot  `json:"self"`
-	Opponent    *playerSnapshot `json:"opponent,omitempty"`
-	Hand        []Card          `json:"hand"`
-	CurrentTurn string          `json:"current_turn"`
-	Phase       string          `json:"phase"`
-	DeckCount   int             `json:"deck_count"`
-	DiscardPile int             `json:"discard_pile"`
-	Logs        []string        `json:"logs"`
-	WinnerID    string          `json:"winner_id,omitempty"`
+	RoomID      string           `json:"room_id"`
+	RoomStatus  string           `json:"room_status"`
+	Self        playerSnapshot   `json:"self"`
+	Opponent    *playerSnapshot  `json:"opponent,omitempty"`
+	Hand        []Card           `json:"hand"`
+	CurrentTurn string           `json:"current_turn"`
+	Phase       string           `json:"phase"`
+	DeckCount   int              `json:"deck_count"`
+	DiscardPile int              `json:"discard_pile"`
+	Logs        []string         `json:"logs"`
+	WinnerID    string           `json:"winner_id,omitempty"`
+	Pending     *PendingResponse `json:"pending_response,omitempty"`
 }

@@ -1,4 +1,4 @@
-<!DOCTYPE html>
+﻿<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8">
@@ -13,7 +13,7 @@
       <div class="flex items-center justify-between gap-4">
         <div>
           <h1 class="text-3xl font-black tracking-[0.25em] text-amber-100">三国杀 1v1</h1>
-          <p class="mt-2 text-sm text-amber-200/70">已接入更多武将、技能与规则的桌面联调页面</p>
+          <p class="mt-2 text-sm text-amber-200/70">支持随机三选一选将、重开局与对局记录</p>
         </div>
         <div class="text-right text-sm text-amber-100/80">
           <div>房间：{{ roomId || '-' }}</div>
@@ -21,8 +21,8 @@
         </div>
       </div>
 
-      <div class="mt-5 grid grid-cols-4 gap-3">
-        <label class="col-span-2 flex flex-col gap-2 text-sm text-amber-100/80">
+      <div class="mt-5 grid grid-cols-3 gap-3">
+        <label class="flex flex-col gap-2 text-sm text-amber-100/80">
           Room ID
           <input v-model.trim="roomId" class="rounded-2xl border border-amber-100/15 bg-black/25 px-4 py-3 outline-none placeholder:text-amber-100/30" placeholder="先创建或输入房间号">
         </label>
@@ -30,19 +30,28 @@
           昵称
           <input v-model.trim="playerName" class="rounded-2xl border border-amber-100/15 bg-black/25 px-4 py-3 outline-none" placeholder="玩家A">
         </label>
-        <label class="flex flex-col gap-2 text-sm text-amber-100/80">
-          武将
-          <select v-model="heroId" class="rounded-2xl border border-amber-100/15 bg-black/25 px-4 py-3 outline-none">
-            <option v-for="hero in heroes" :key="hero.id" :value="hero.id">{{ hero.name }}</option>
-          </select>
-        </label>
+        <div class="flex items-end gap-3">
+          <button @click="createRoom" class="rounded-full bg-amber-200 px-5 py-3 text-sm font-bold text-stone-900">创建房间</button>
+          <button @click="joinRoom" class="rounded-full bg-red-700 px-5 py-3 text-sm font-bold text-amber-50">加入房间</button>
+          <button @click="connectWebSocket" class="rounded-full bg-stone-800 px-5 py-3 text-sm font-bold text-amber-50">连接 WS</button>
+        </div>
       </div>
+    </div>
 
-      <div class="mt-4 flex flex-wrap gap-3">
-        <button @click="createRoom" class="rounded-full bg-amber-200 px-5 py-2 text-sm font-bold text-stone-900">创建房间</button>
-        <button @click="joinRoom" class="rounded-full bg-red-700 px-5 py-2 text-sm font-bold text-amber-50">加入房间</button>
-        <button @click="connectWebSocket" class="rounded-full bg-stone-800 px-5 py-2 text-sm font-bold text-amber-50">连接 WebSocket</button>
-        <button @click="endPlay" class="rounded-full bg-stone-700 px-5 py-2 text-sm font-bold text-amber-50">结束出牌</button>
+    <div v-if="roomStatus === 'picking' && self?.hero_pool?.length" class="mb-6 rounded-[28px] border border-amber-200/20 bg-black/25 p-6 shadow-2xl backdrop-blur">
+      <div class="flex items-center justify-between">
+        <div>
+          <h2 class="text-xl font-bold tracking-[0.2em] text-amber-100">选择武将</h2>
+          <p class="mt-2 text-sm text-amber-100/60">系统已随机发给你 3 名不重复武将，点击其中一名开始对局。</p>
+        </div>
+        <div class="text-sm text-amber-100/60">{{ self?.hero_ready ? '已选择，等待对手' : '等待你的选择' }}</div>
+      </div>
+      <div class="mt-5 grid grid-cols-3 gap-4">
+        <button v-for="heroId in self.hero_pool" :key="heroId" @click="chooseHero(heroId)" class="rounded-3xl border border-amber-100/15 bg-stone-950/70 p-5 text-left hover:border-amber-100/35 hover:-translate-y-1 transition">
+          <div class="text-2xl font-black text-amber-100">{{ heroLabel(heroId) }}</div>
+          <div class="mt-2 text-sm font-bold text-amber-100/75">{{ heroSkillSummary(heroId) }}</div>
+          <div class="mt-3 text-sm leading-6 text-amber-100/55">{{ heroDescription(heroId) }}</div>
+        </button>
       </div>
     </div>
 
@@ -51,9 +60,7 @@
         <section class="rounded-[28px] border border-amber-100/10 bg-black/20 p-5 shadow-2xl backdrop-blur">
           <div class="flex items-center justify-between">
             <h2 class="text-lg font-bold tracking-[0.2em] text-amber-100">对手信息</h2>
-            <div class="rounded-full border border-amber-300/20 bg-amber-50/10 px-4 py-1 text-xs tracking-[0.25em] text-amber-100/80">
-              {{ connectionText }}
-            </div>
+            <div class="rounded-full border border-amber-300/20 bg-amber-50/10 px-4 py-1 text-xs tracking-[0.25em] text-amber-100/80">{{ connectionText }}</div>
           </div>
           <div class="mt-4 grid grid-cols-[1.4fr_1fr_1fr] gap-4">
             <div class="rounded-3xl border border-amber-100/10 bg-red-950/40 p-4">
@@ -63,6 +70,9 @@
               <div class="mt-3 flex items-center gap-3 text-sm text-amber-100/80">
                 <span>{{ hpText(opponent) }}</span>
                 <span>手牌 {{ opponent?.hand_count ?? 0 }}</span>
+              </div>
+              <div v-if="opponent?.hero_id" class="mt-3 rounded-2xl border border-amber-100/10 bg-black/20 p-3 text-sm leading-6 text-amber-100/70">
+                {{ heroDescription(opponent.hero_id) }}
               </div>
             </div>
             <div class="rounded-3xl border border-amber-100/10 bg-black/25 p-4">
@@ -104,6 +114,25 @@
 
         <section class="rounded-[28px] border border-amber-100/10 bg-black/20 p-5 shadow-2xl backdrop-blur">
           <div class="flex items-center justify-between">
+            <h2 class="text-lg font-bold tracking-[0.2em] text-amber-100">我方信息</h2>
+            <div class="text-sm text-amber-100/60">{{ self?.name || '-' }}</div>
+          </div>
+          <div class="mt-4 rounded-3xl border border-amber-100/10 bg-emerald-950/25 p-4">
+            <div class="text-sm text-amber-100/70">{{ heroLabel(self?.hero_id) }}</div>
+            <div class="mt-2 text-lg font-bold">{{ hpText(self) }}</div>
+            <div class="mt-2 text-sm text-amber-100/70">手牌 {{ self?.hand_count ?? hand.length }}</div>
+            <div class="mt-3 flex flex-wrap gap-2 text-xs">
+              <span v-for="item in equipBadges(self?.equipment)" :key="`table-self-${item.slot}`" class="rounded-full bg-amber-50/10 px-3 py-1">{{ item.label }}</span>
+              <span v-if="equipBadges(self?.equipment).length === 0" class="text-amber-100/40">暂无装备</span>
+            </div>
+            <div v-if="self?.hero_id" class="mt-3 rounded-2xl border border-amber-100/10 bg-black/20 p-3 text-sm leading-6 text-amber-100/70">
+              {{ heroDescription(self.hero_id) }}
+            </div>
+          </div>
+        </section>
+
+        <section class="rounded-[28px] border border-amber-100/10 bg-black/20 p-5 shadow-2xl backdrop-blur">
+          <div class="flex items-center justify-between">
             <div>
               <h2 class="text-lg font-bold tracking-[0.2em] text-amber-100">我的手牌</h2>
               <p class="mt-1 text-sm text-amber-100/50">点击卡牌选中，默认目标是对手</p>
@@ -111,17 +140,7 @@
             <div class="text-sm text-amber-100/70">已选 {{ selectedCards.length }} 张</div>
           </div>
           <div class="mt-4 flex gap-4 overflow-x-auto pb-2">
-            <button
-              v-for="card in hand"
-              :key="card.id"
-              @click="toggleCard(card.id)"
-              :class="[
-                'group min-w-[180px] rounded-[24px] border p-4 text-left transition',
-                isSelected(card.id)
-                  ? 'border-amber-200 bg-amber-100 text-stone-900 shadow-[0_0_0_2px_rgba(251,191,36,0.35)]'
-                  : 'border-amber-100/10 bg-stone-950/80 text-amber-50 hover:-translate-y-1 hover:border-amber-100/30'
-              ]"
-            >
+            <button v-for="card in hand" :key="card.id" @click="toggleCard(card.id)" :class="['group min-w-[180px] rounded-[24px] border p-4 text-left transition', isSelected(card.id) ? 'border-amber-200 bg-amber-100 text-stone-900 shadow-[0_0_0_2px_rgba(251,191,36,0.35)]' : 'border-amber-100/10 bg-stone-950/80 text-amber-50 hover:-translate-y-1 hover:border-amber-100/30']">
               <div class="flex items-start justify-between">
                 <span class="text-2xl">{{ suitEmoji(card.suit) }}</span>
                 <span class="rounded-full px-2 py-1 text-xs" :class="isSelected(card.id) ? 'bg-stone-900/10' : 'bg-amber-50/10'">{{ card.type }}</span>
@@ -138,6 +157,10 @@
           <h2 class="text-lg font-bold tracking-[0.2em] text-amber-100">阶段面板</h2>
           <div class="mt-4 space-y-3 text-sm">
             <div class="rounded-2xl border border-amber-100/10 bg-black/25 px-4 py-3">
+              <div class="text-amber-100/50">房间状态</div>
+              <div class="mt-1 text-xl font-bold">{{ roomStatus || '-' }}</div>
+            </div>
+            <div class="rounded-2xl border border-amber-100/10 bg-black/25 px-4 py-3">
               <div class="text-amber-100/50">当前阶段</div>
               <div class="mt-1 text-xl font-bold">{{ phase || '-' }}</div>
             </div>
@@ -149,39 +172,27 @@
         </section>
 
         <section class="rounded-[28px] border border-amber-100/10 bg-black/20 p-5 shadow-2xl backdrop-blur">
-          <h2 class="text-lg font-bold tracking-[0.2em] text-amber-100">我的信息</h2>
-          <div class="mt-4 rounded-3xl border border-amber-100/10 bg-emerald-950/25 p-4">
-            <div class="text-sm text-amber-100/60">{{ self?.name || '-' }}</div>
-            <div class="mt-2 text-sm text-amber-100/70">{{ heroLabel(self?.hero_id) }}</div>
-            <div class="mt-2 text-lg font-bold">{{ hpText(self) }}</div>
-            <div class="mt-2 text-sm text-amber-100/70">手牌 {{ self?.hand_count ?? hand.length }}</div>
-          </div>
-          <div class="mt-4 flex flex-wrap gap-2 text-xs">
-            <span v-for="item in equipBadges(self?.equipment)" :key="`self-${item.slot}`" class="rounded-full bg-amber-50/10 px-3 py-1">{{ item.label }}</span>
-            <span v-if="equipBadges(self?.equipment).length === 0" class="text-amber-100/40">暂无装备</span>
-          </div>
-        </section>
-
-        <section class="rounded-[28px] border border-amber-100/10 bg-black/20 p-5 shadow-2xl backdrop-blur">
           <h2 class="text-lg font-bold tracking-[0.2em] text-amber-100">操作区</h2>
+          <div v-if="pending" class="mt-4 rounded-2xl border border-amber-200/20 bg-amber-100/10 p-4 text-sm text-amber-50">
+            <div class="font-bold">{{ pendingPrompt }}</div>
+            <div class="mt-2 text-amber-100/70">剩余 {{ pendingSeconds }} 秒</div>
+            <div v-if="canRespondNow" class="mt-4 grid gap-3">
+              <button @click="respondWithSelectedCard" class="rounded-2xl bg-amber-200 px-4 py-3 text-sm font-bold text-stone-900">使用已选响应牌</button>
+              <button @click="skipResponse" class="rounded-2xl bg-stone-800 px-4 py-3 text-sm font-bold text-amber-50">不响应</button>
+            </div>
+          </div>
           <div class="mt-4 grid gap-3">
             <button @click="playSelectedCard" class="rounded-2xl bg-amber-200 px-4 py-3 text-sm font-bold text-stone-900">打出已选卡牌</button>
             <button @click="discardSelectedCard" class="rounded-2xl bg-stone-800 px-4 py-3 text-sm font-bold text-amber-50">弃置已选卡牌</button>
             <button @click="endPlay" class="rounded-2xl bg-red-700 px-4 py-3 text-sm font-bold text-amber-50">结束回合阶段</button>
+            <button @click="restartGame" class="rounded-2xl bg-emerald-700 px-4 py-3 text-sm font-bold text-amber-50">重开局</button>
           </div>
         </section>
 
         <section class="rounded-[28px] border border-amber-100/10 bg-black/20 p-5 shadow-2xl backdrop-blur">
           <h2 class="text-lg font-bold tracking-[0.2em] text-amber-100">技能区</h2>
           <div class="mt-4 flex flex-wrap gap-3">
-            <button
-              v-for="skill in (self?.skills || [])"
-              :key="skill"
-              @click="useSkill(skill)"
-              class="rounded-full border border-amber-100/15 bg-amber-50/10 px-4 py-2 text-sm font-bold text-amber-50"
-            >
-              {{ skillLabel(skill) }}
-            </button>
+            <button v-for="skill in (self?.skills || [])" :key="skill" @click="useSkill(skill)" class="rounded-full border border-amber-100/15 bg-amber-50/10 px-4 py-2 text-sm font-bold text-amber-50">{{ skillLabel(skill) }}</button>
             <div v-if="!(self?.skills || []).length" class="text-sm text-amber-100/35">当前没有可展示技能</div>
           </div>
         </section>
@@ -191,28 +202,12 @@
 
   <script>
     const { createApp } = Vue;
-
     createApp({
       data() {
         return {
           roomId: "",
           playerId: "",
           playerName: "玩家A",
-          heroId: "caocao",
-          heroes: [
-            { id: "liubei", name: "刘备" },
-            { id: "zhangfei", name: "张飞" },
-            { id: "zhugeliang", name: "诸葛亮" },
-            { id: "guanyu", name: "关羽" },
-            { id: "zhaoyun", name: "赵云" },
-            { id: "machao", name: "马超" },
-            { id: "huangyueying", name: "黄月英" },
-            { id: "caocao", name: "曹操" },
-            { id: "simayi", name: "司马懿" },
-            { id: "guojia", name: "郭嘉" },
-            { id: "zhenji", name: "甄姬" },
-            { id: "sunquan", name: "孙权" }
-          ],
           socket: null,
           roomStatus: "",
           currentTurn: "",
@@ -221,16 +216,51 @@
           hand: [],
           self: null,
           opponent: null,
+          pending: null,
+          nowMs: Date.now(),
+          timer: null,
           selectedCards: [],
           showLogHistory: false,
+          heroes: [
+            { id: "liubei", name: "刘备", skills: "仁德", description: "仁德：出牌阶段，你可以将任意张手牌交给其他角色，然后你于此阶段内给出第二张手牌时，你回复1点体力。" },
+            { id: "zhangfei", name: "张飞", skills: "咆哮", description: "咆哮：出牌阶段内，你可以使用任意张【杀】。" },
+            { id: "zhugeliang", name: "诸葛亮", skills: "观星 / 空城", description: "观星：准备阶段，你可以观看牌堆顶X张牌（X为存活角色数且最多5），然后任意调整顺序。空城：锁定技，若你没有手牌，你不能成为【杀】或【决斗】的目标。" },
+            { id: "guanyu", name: "关羽", skills: "武圣", description: "武圣：出牌阶段，你可以将红色牌当【杀】使用或打出。" },
+            { id: "zhaoyun", name: "赵云", skills: "龙胆", description: "龙胆：你可以将【杀】当【闪】、【闪】当【杀】使用或打出。" },
+            { id: "machao", name: "马超", skills: "铁骑", description: "铁骑：当你使用【杀】指定一名目标角色后，你可以进行判定，若结果为红色，此【杀】不可被【闪】响应。" },
+            { id: "huangyueying", name: "黄月英", skills: "集智 / 奇才", description: "集智：当你使用一张锦囊牌时，你可以摸一张牌。奇才：锁定技，你使用锦囊牌无距离限制。" },
+            { id: "caocao", name: "曹操", skills: "奸雄 / 护驾", description: "奸雄：当你受到伤害后，你可以获得造成此伤害的牌。护驾：主公技，其他魏势力角色可以为你打出一张【闪】。" },
+            { id: "simayi", name: "司马懿", skills: "反馈 / 鬼才", description: "反馈：当你受到伤害后，你可以获得伤害来源的一张牌。鬼才：当一名角色的判定牌生效前，你可以打出一张手牌代替之。" },
+            { id: "guojia", name: "郭嘉", skills: "遗计", description: "遗计：当你受到1点伤害后，你可以摸两张牌，然后你可以将至多两张手牌交给其他角色。" },
+            { id: "zhenji", name: "甄姬", skills: "倾国 / 洛神", description: "倾国：你可以将一张黑色手牌当【闪】使用或打出。洛神：准备阶段，你可以进行判定，若结果为黑色，你获得此牌并可以继续判定。" },
+            { id: "sunquan", name: "孙权", skills: "制衡", description: "制衡：出牌阶段限一次，你可以弃置任意张牌，然后摸等量的牌。" },
+          ],
         };
       },
+      async mounted() {
+        await this.loadHeroes();
+        this.timer = setInterval(() => {
+          this.nowMs = Date.now();
+        }, 1000);
+      },
       computed: {
-        reversedLogs() {
-          return [...this.logs].reverse();
+        reversedLogs() { return [...this.logs].reverse(); },
+        latestLog() { return this.logs.length ? this.logs[this.logs.length - 1] : ""; },
+        canRespondNow() {
+          return this.pending && this.pending.target_id === this.playerId;
         },
-        latestLog() {
-          return this.logs.length ? this.logs[this.logs.length - 1] : "";
+        pendingSeconds() {
+          if (!this.pending?.expires_at) return 0;
+          const diff = new Date(this.pending.expires_at).getTime() - this.nowMs;
+          return Math.max(0, Math.ceil(diff / 1000));
+        },
+        pendingPrompt() {
+          if (!this.pending) return '';
+          const actor = this.pending.source_id === this.playerId ? '你' : '对手';
+          if (this.pending.respond_with === 'shan') return `${actor}打出了【${this.cardName(this.pending.card.name)}】，等待响应【闪】`;
+          if (this.pending.respond_with === 'sha') return `${actor}使用了【${this.cardName(this.pending.card.name)}】，等待响应【杀】`;
+          if (this.pending.respond_with === 'wuxiekeji') return `${actor}使用了【${this.cardName(this.pending.card.name)}】，等待响应【无懈可击】`;
+          return '等待响应';
         },
         connectionText() {
           if (!this.socket) return "未连接";
@@ -240,17 +270,31 @@
         },
       },
       methods: {
-        async createRoom() {
-          const res = await fetch("/room/create", { method: "POST" });
-          const data = await res.json();
-          this.roomId = data.room_id || "";
-        },
-        async joinRoom() {
-          const url = `/room/join?room_id=${encodeURIComponent(this.roomId)}&name=${encodeURIComponent(this.playerName)}&hero_id=${encodeURIComponent(this.heroId)}`;
-          const res = await fetch(url, { method: "POST" });
+        async loadHeroes() {
+          const res = await fetch('/heroes');
           const data = await res.json();
           if (!res.ok) {
-            alert(data.error || "加入房间失败");
+            alert(data.error || '加载武将列表失败');
+            return;
+          }
+          this.heroes = Array.isArray(data) ? data.map((item) => ({
+            id: item.id,
+            name: item.name,
+            skills: Array.isArray(item.skill_names) ? item.skill_names.join(' / ') : (item.skills || ''),
+            description: item.description || '',
+          })) : [];
+        },
+        async createRoom() {
+          const res = await fetch('/room/create', { method: 'POST' });
+          const data = await res.json();
+          this.roomId = data.room_id || '';
+        },
+        async joinRoom() {
+          const url = `/room/join?room_id=${encodeURIComponent(this.roomId)}&name=${encodeURIComponent(this.playerName)}`;
+          const res = await fetch(url, { method: 'POST' });
+          const data = await res.json();
+          if (!res.ok) {
+            alert(data.error || '加入房间失败');
             return;
           }
           this.roomId = data.room_id;
@@ -259,135 +303,170 @@
         },
         connectWebSocket() {
           if (!this.roomId || !this.playerId) {
-            alert("请先创建房间并加入房间");
+            alert('请先创建房间并加入房间');
             return;
           }
-          if (this.socket) {
-            this.socket.close();
-          }
-          const protocol = location.protocol === "https:" ? "wss:" : "ws:";
-          const url = `${protocol}//${location.host}/ws?room_id=${encodeURIComponent(this.roomId)}&player_id=${encodeURIComponent(this.playerId)}`;
-          const ws = new WebSocket(url);
+          if (this.socket) this.socket.close();
+          const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+          const ws = new WebSocket(`${protocol}//${location.host}/ws?room_id=${encodeURIComponent(this.roomId)}&player_id=${encodeURIComponent(this.playerId)}`);
           ws.onmessage = (event) => {
             const msg = JSON.parse(event.data);
-            if (msg.type === "state") this.applyState(msg.data);
-            if (msg.type === "error") alert(msg.data?.message || "发生错误");
+            if (msg.type === 'state') this.applyState(msg.data);
+            if (msg.type === 'error') alert(msg.data?.message || '发生错误');
           };
           ws.onclose = () => { this.socket = ws; };
           this.socket = ws;
         },
         applyState(payload) {
-          this.roomStatus = payload.room_status || "";
-          this.currentTurn = payload.current_turn || "";
-          this.phase = payload.phase || "";
+          this.roomStatus = payload.room_status || '';
+          this.currentTurn = payload.current_turn || '';
+          this.phase = payload.phase || '';
           this.logs = payload.logs || [];
           this.hand = payload.hand || [];
           this.self = payload.self || null;
           this.opponent = payload.opponent || null;
+          this.pending = payload.pending_response || null;
           this.selectedCards = [];
-          if (payload.winner_id) {
-            alert(payload.winner_id === this.playerId ? "你赢了" : "你输了");
-          }
+          if (payload.winner_id) alert(payload.winner_id === this.playerId ? '你赢了' : '你输了');
+        },
+        chooseHero(heroId) {
+          this.sendAction({ action: 'choose_hero', card_id: heroId });
+        },
+        restartGame() {
+          this.sendAction({ action: 'restart_game' });
         },
         toggleCard(cardId) {
           const index = this.selectedCards.indexOf(cardId);
           if (index >= 0) this.selectedCards.splice(index, 1);
           else this.selectedCards.push(cardId);
         },
-        isSelected(cardId) {
-          return this.selectedCards.includes(cardId);
-        },
+        isSelected(cardId) { return this.selectedCards.includes(cardId); },
         playSelectedCard() {
-          if (!this.selectedCards.length) {
-            alert("请先选择一张手牌");
-            return;
-          }
-          this.sendAction({ action: "play_card", card_id: this.selectedCards[0], target_id: this.opponent?.id || "" });
+          if (!this.selectedCards.length) return alert('请先选择一张手牌');
+          this.sendAction({ action: 'play_card', card_id: this.selectedCards[0], target_id: this.opponent?.id || '' });
         },
         discardSelectedCard() {
-          if (!this.selectedCards.length) {
-            alert("请先选择一张手牌");
-            return;
-          }
-          this.sendAction({ action: "discard_card", card_id: this.selectedCards[0], target_id: this.opponent?.id || "" });
+          if (!this.selectedCards.length) return alert('请先选择一张手牌');
+          this.sendAction({ action: 'discard_card', card_id: this.selectedCards[0], target_id: this.opponent?.id || '' });
         },
-        endPlay() {
-          this.sendAction({ action: "end_play" });
+        endPlay() { this.sendAction({ action: 'end_play' }); },
+        respondWithSelectedCard() {
+          if (!this.pending) return;
+          if (this.selectedCards.length !== 1) return alert('请先只选择一张响应牌');
+          const card = this.hand.find((item) => item.id === this.selectedCards[0]);
+          if (!card) return alert('未找到已选手牌');
+
+          let treatAs = '';
+          if (this.pending.respond_with === 'sha') {
+            if (card.name === 'sha') {
+              treatAs = '';
+            } else if ((this.self?.skills || []).includes('longdan') && card.name === 'shan') {
+              treatAs = 'sha';
+            } else if ((this.self?.skills || []).includes('wusheng') && card.color === 'red' && card.type !== 'equip') {
+              treatAs = 'sha';
+            } else {
+              return alert('这张牌不能用于响应【杀】');
+            }
+          } else if (this.pending.respond_with === 'shan') {
+            if (card.name === 'shan') {
+              treatAs = '';
+            } else if ((this.self?.skills || []).includes('longdan') && card.name === 'sha') {
+              treatAs = 'shan';
+            } else if ((this.self?.skills || []).includes('qingguo') && card.color === 'black') {
+              treatAs = 'shan';
+            } else {
+              return alert('这张牌不能用于响应【闪】');
+            }
+          } else if (this.pending.respond_with === 'wuxiekeji') {
+            if (card.name !== 'wuxiekeji') return alert('只有【无懈可击】才能响应当前锦囊');
+          }
+
+          this.sendAction({
+            action: 'respond_card',
+            card_id: card.id,
+            treat_as: treatAs,
+          });
+        },
+        skipResponse() {
+          this.sendAction({ action: 'skip_response' });
         },
         useSkill(skill) {
-          if (skill === "zhiheng") {
-            if (!this.selectedCards.length) {
-              alert("请先选择要弃置的牌");
-              return;
-            }
-            this.sendAction({ action: "skill_zhiheng", card_ids: [...this.selectedCards], target_id: this.opponent?.id || "" });
+          if (skill === 'wusheng' || skill === 'longdan') {
+            if (this.selectedCards.length !== 1) return alert('请先只选择一张要转化的手牌');
+            this.sendAction({
+              action: 'play_card',
+              card_id: this.selectedCards[0],
+              target_id: this.opponent?.id || '',
+              treat_as: 'sha',
+            });
             return;
           }
-          if (skill === "rende") {
-            if (!this.selectedCards.length) {
-              alert("请先选择要交给对手的牌");
-              return;
-            }
-            this.sendAction({ action: "skill_rende", card_ids: [...this.selectedCards], target_id: this.opponent?.id || "" });
+          if (skill === 'zhiheng') {
+            if (!this.selectedCards.length) return alert('请先选择要弃置的牌');
+            this.sendAction({ action: 'skill_zhiheng', card_ids: [...this.selectedCards], target_id: this.opponent?.id || '' });
+            return;
+          }
+          if (skill === 'rende') {
+            if (!this.selectedCards.length) return alert('请先选择要交给对手的牌');
+            this.sendAction({ action: 'skill_rende', card_ids: [...this.selectedCards], target_id: this.opponent?.id || '' });
             return;
           }
           alert(`${this.skillLabel(skill)} 当前通过后端自动判定触发`);
         },
         sendAction(payload) {
-          if (!this.socket || this.socket.readyState !== WebSocket.OPEN) {
-            alert("WebSocket 尚未连接");
-            return;
-          }
+          if (!this.socket || this.socket.readyState !== WebSocket.OPEN) return alert('WebSocket 尚未连接');
           this.socket.send(JSON.stringify(payload));
         },
         hpText(player) {
-          if (!player) return "❤️ 0 / 0";
-          const filled = "❤️".repeat(Math.max(player.hp || 0, 0));
-          const empty = "🖤".repeat(Math.max((player.max_hp || 0) - (player.hp || 0), 0));
+          if (!player) return '❤️ 0 / 0';
+          const filled = '❤️'.repeat(Math.max(player.hp || 0, 0));
+          const empty = '🖤'.repeat(Math.max((player.max_hp || 0) - (player.hp || 0), 0));
           return `${filled}${empty} ${player.hp}/${player.max_hp}`;
         },
-        suitEmoji(suit) {
-          const map = { spade: "♠️", heart: "♥️", club: "♣️", diamond: "♦️" };
-          return map[suit] || "🂠";
-        },
-        suitText(suit) {
-          const map = { spade: "黑桃", heart: "红桃", club: "梅花", diamond: "方片" };
-          return map[suit] || suit || "-";
-        },
+        suitEmoji(suit) { return { spade: '♠️', heart: '♥️', club: '♣️', diamond: '♦️' }[suit] || '🂠'; },
+        suitText(suit) { return { spade: '黑桃', heart: '红桃', club: '梅花', diamond: '方片' }[suit] || suit || '-'; },
         equipBadges(equipment) {
           if (!equipment) return [];
           const fields = [
-            { slot: "weapon", label: "武器" },
-            { slot: "armor", label: "防具" },
-            { slot: "horse_plus", label: "+1 马" },
-            { slot: "horse_minus", label: "-1 马" },
+            { slot: 'weapon', label: '武器' },
+            { slot: 'armor', label: '防具' },
+            { slot: 'horse_plus', label: '+1 马' },
+            { slot: 'horse_minus', label: '-1 马' },
           ];
           return fields.filter((item) => equipment[item.slot]).map((item) => ({ slot: item.slot, label: `${item.label}·${this.cardName(equipment[item.slot].name)}` }));
         },
         heroLabel(heroId) {
           const hero = this.heroes.find((item) => item.id === heroId);
-          return hero ? hero.name : (heroId || "-");
+          return hero ? hero.name : (heroId || '未选将');
+        },
+        heroSkillSummary(heroId) {
+          const hero = this.heroes.find((item) => item.id === heroId);
+          return hero ? hero.skills : '';
+        },
+        heroDescription(heroId) {
+          const hero = this.heroes.find((item) => item.id === heroId);
+          return hero ? hero.description : '';
         },
         skillLabel(skill) {
-          const map = {
-            rende: "仁德", paoxiao: "咆哮", guanxing: "观星", kongcheng: "空城", wusheng: "武圣",
-            longdan: "龙胆", tieqi: "铁骑", jizhi: "集智", qicai: "奇才", jianxiong: "奸雄",
-            hujia: "护驾", fankui: "反馈", guicai: "鬼才", yiji: "遗计", qingguo: "倾国",
-            luoshen: "洛神", zhiheng: "制衡"
-          };
-          return map[skill] || skill;
+          return {
+            rende: '仁德', paoxiao: '咆哮', guanxing: '观星', kongcheng: '空城', wusheng: '武圣',
+            longdan: '龙胆', tieqi: '铁骑', jizhi: '集智', qicai: '奇才', jianxiong: '奸雄',
+            hujia: '护驾', fankui: '反馈', guicai: '鬼才', yiji: '遗计', qingguo: '倾国',
+            luoshen: '洛神', zhiheng: '制衡'
+          }[skill] || skill;
         },
         cardName(name) {
-          const map = {
-            sha: "杀", shan: "闪", tao: "桃", juedou: "决斗", nanman: "南蛮入侵", wanjian: "万箭齐发",
-            wuzhong: "无中生有", guohe: "过河拆桥", shunshou: "顺手牵羊", wuxiekeji: "无懈可击",
-            qinglongdao: "青龙刀", zhangbashemao: "丈八蛇矛", renwangdun: "仁王盾", baguazhen: "八卦阵",
-            chituma: "-1 马", dilu: "+1 马"
-          };
-          return map[name] || name;
+          return {
+            sha: '杀', shan: '闪', tao: '桃', juedou: '决斗', nanman: '南蛮入侵', wanjian: '万箭齐发',
+            wuzhong: '无中生有', guohe: '过河拆桥', shunshou: '顺手牵羊', wuxiekeji: '无懈可击',
+            qinglongdao: '青龙刀', zhangbashemao: '丈八蛇矛', renwangdun: '仁王盾', baguazhen: '八卦阵',
+            chituma: '-1 马', dilu: '+1 马'
+          }[name] || name;
         },
       },
-    }).mount("#app");
+    }).mount('#app');
   </script>
 </body>
 </html>
+
+
