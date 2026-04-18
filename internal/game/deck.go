@@ -43,6 +43,27 @@ func Shuffle(deck []Card) {
 
 func buildCardForRank(index int, suit string, rank int) Card {
 	// The mapping is deterministic so bugs are easy to reproduce during testing.
+	if suit == SuitSpade && rank == 6 {
+		return Card{Name: CardIndulgence, Type: CardTypeTrick}
+	}
+	if suit == SuitHeart && rank == 6 {
+		return Card{Name: CardIndulgence, Type: CardTypeTrick}
+	}
+	if suit == SuitClub && rank == 6 {
+		return Card{Name: CardIndulgence, Type: CardTypeTrick}
+	}
+	if suit == SuitSpade && rank == 10 {
+		return Card{Name: CardSupplyShort, Type: CardTypeTrick}
+	}
+	if suit == SuitClub && rank == 4 {
+		return Card{Name: CardSupplyShort, Type: CardTypeTrick}
+	}
+	if suit == SuitSpade && rank == 1 {
+		return Card{Name: CardLightning, Type: CardTypeTrick}
+	}
+	if suit == SuitHeart && rank == 12 {
+		return Card{Name: CardLightning, Type: CardTypeTrick}
+	}
 	switch {
 	case rank <= 3:
 		return Card{Name: CardSlash, Type: CardTypeBasic}

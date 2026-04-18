@@ -104,3 +104,42 @@ func (d *MatchDAO) FinishMatch(matchID int64, winnerID string, winnerHero string
 func BuildMySQLDSN(host string, port int, user, password, database string) string {
 	return fmt.Sprintf("%s:%s@tcp(%s:%d)/%s?charset=utf8mb4&parseTime=True&loc=Local", user, password, host, port, database)
 }
+
+func (d *MatchDAO) ListMatches(limit int) ([]game.MatchSummary, error) {
+	if limit <= 0 {
+		limit = 20
+	}
+	rows, err := d.db.Query(`SELECT id, room_id, player1_name, player1_hero, player2_name, player2_hero, winner_id, winner_hero, created_at, COALESCE(finished_at, created_at) FROM matches ORDER BY id DESC LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	matches := make([]game.MatchSummary, 0, limit)
+	for rows.Next() {
+		var item game.MatchSummary
+		if err := rows.Scan(&item.ID, &item.RoomID, &item.Player1Name, &item.Player1Hero, &item.Player2Name, &item.Player2Hero, &item.WinnerID, &item.WinnerHero, &item.CreatedAt, &item.FinishedAt); err != nil {
+			return nil, err
+		}
+		matches = append(matches, item)
+	}
+	return matches, rows.Err()
+}
+
+func (d *MatchDAO) ListMatchLogs(matchID int64) ([]game.MatchLog, error) {
+	rows, err := d.db.Query(`SELECT seq, content, created_at FROM match_logs WHERE match_id = ? ORDER BY seq ASC`, matchID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	logs := make([]game.MatchLog, 0, 32)
+	for rows.Next() {
+		var item game.MatchLog
+		if err := rows.Scan(&item.Seq, &item.Content, &item.Created); err != nil {
+			return nil, err
+		}
+		logs = append(logs, item)
+	}
+	return logs, rows.Err()
+}

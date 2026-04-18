@@ -13,6 +13,7 @@ const (
 	RoomPlaying = "playing"
 
 	PhaseStart   = "start"
+	PhaseJudge   = "judge"
 	PhaseDraw    = "draw"
 	PhasePlay    = "play"
 	PhaseDiscard = "discard"
@@ -46,6 +47,9 @@ const (
 	CardDismantle    = "guohe"
 	CardSnatch       = "shunshou"
 	CardNegate       = "wuxiekeji"
+	CardIndulgence   = "lebusishu"
+	CardSupplyShort  = "bingliang"
+	CardLightning    = "shandian"
 
 	CardQinglong  = "qinglongdao"
 	CardZhangba   = "zhangbashemao"
@@ -97,6 +101,8 @@ type PlayerFlags struct {
 	RendeGiven  int  `json:"rende_given"`
 	RendeHealed bool `json:"rende_healed"`
 	WineActive  bool `json:"wine_active"`
+	SkipDraw    bool `json:"skip_draw"`
+	SkipPlay    bool `json:"skip_play"`
 }
 
 type Player struct {
@@ -110,6 +116,7 @@ type Player struct {
 	HP        int             `json:"hp"`
 	MaxHP     int             `json:"max_hp"`
 	Hand      []Card          `json:"-"`
+	Judgment  []Card          `json:"judgment"`
 	Equipment Equipment       `json:"equipment"`
 	Flags     PlayerFlags     `json:"flags"`
 	Skills    []Skill         `json:"-"`
@@ -137,6 +144,8 @@ type Game struct {
 	WinnerID    string
 	Logs        []string
 	Pending     *PendingResponse
+	ResumeKind  string
+	ResumeID    string
 }
 
 type MatchStore interface {
@@ -151,6 +160,25 @@ type MatchPlayerInfo struct {
 	HeroID   string
 	Faction  string
 	Seat     int
+}
+
+type MatchSummary struct {
+	ID          int64     `json:"id"`
+	RoomID      string    `json:"room_id"`
+	Player1Name string    `json:"player1_name"`
+	Player1Hero string    `json:"player1_hero"`
+	Player2Name string    `json:"player2_name"`
+	Player2Hero string    `json:"player2_hero"`
+	WinnerID    string    `json:"winner_id"`
+	WinnerHero  string    `json:"winner_hero"`
+	CreatedAt   time.Time `json:"created_at"`
+	FinishedAt  time.Time `json:"finished_at"`
+}
+
+type MatchLog struct {
+	Seq     int       `json:"seq"`
+	Content string    `json:"content"`
+	Created time.Time `json:"created_at"`
 }
 
 type EventContext struct {
@@ -176,11 +204,13 @@ type wsEnvelope struct {
 }
 
 type wsAction struct {
-	Action   string   `json:"action"`
-	CardID   string   `json:"card_id"`
-	CardIDs  []string `json:"card_ids"`
-	TargetID string   `json:"target_id"`
-	TreatAs  string   `json:"treat_as,omitempty"`
+	Action     string   `json:"action"`
+	CardID     string   `json:"card_id"`
+	CardIDs    []string `json:"card_ids"`
+	TargetID   string   `json:"target_id"`
+	TreatAs    string   `json:"treat_as,omitempty"`
+	TargetZone string   `json:"target_zone,omitempty"`
+	TargetCard string   `json:"target_card,omitempty"`
 }
 
 type PendingResponse struct {
@@ -193,6 +223,10 @@ type PendingResponse struct {
 	Damage         int       `json:"damage"`
 	RespondWith    string    `json:"respond_with"`
 	NegateCount    int       `json:"negate_count,omitempty"`
+	ResumePlayerID string    `json:"resume_player_id,omitempty"`
+	ResumeIndex    int       `json:"resume_index,omitempty"`
+	TargetZone     string    `json:"target_zone,omitempty"`
+	TargetCard     string    `json:"target_card,omitempty"`
 	ExpiresAt      time.Time `json:"expires_at"`
 	Undodgeable    bool      `json:"undodgeable,omitempty"`
 }
@@ -210,6 +244,7 @@ type playerSnapshot struct {
 	HandCount int         `json:"hand_count"`
 	IsOnline  bool        `json:"is_online"`
 	Equipment Equipment   `json:"equipment"`
+	Judgment  []Card      `json:"judgment"`
 	Flags     PlayerFlags `json:"flags"`
 	Skills    []string    `json:"skills"`
 }

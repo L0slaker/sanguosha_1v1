@@ -27,6 +27,7 @@ func startGameLocked(room *Room) {
 		player.HeroReady = true
 		player.HeroPool = nil
 		player.Hand = nil
+		player.Judgment = nil
 		player.Equipment = Equipment{}
 		player.Flags = PlayerFlags{}
 		player.Skills = buildSkills(player.HeroID)
@@ -75,13 +76,16 @@ func (r *Room) startTurnLocked() {
 	current.Flags.RendeGiven = 0
 	current.Flags.RendeHealed = false
 	current.Flags.WineActive = false
+	current.Flags.SkipDraw = false
+	current.Flags.SkipPlay = false
 	r.Game.Phase = PhaseStart
 	r.appendLogLocked(fmt.Sprintf("%s turn started", current.Name))
 	r.resolveStartPhaseSkillsLocked(current)
-	r.Game.Phase = PhaseDraw
-	drawCardsLocked(r, current, 2)
-	r.appendLogLocked(fmt.Sprintf("%s drew 2 cards", current.Name))
-	r.Game.Phase = PhasePlay
+	r.Game.Phase = PhaseJudge
+	if r.processJudgmentPhaseLocked(current) {
+		return
+	}
+	r.continueAfterJudgeLocked(current)
 }
 
 func (r *Room) enterDiscardPhaseLocked(player *Player) {
@@ -130,8 +134,63 @@ func drawOneLocked(room *Room) (Card, bool) {
 	return card, true
 }
 
+// continueAfterJudgeLocked 在判定阶段结束后继续摸牌和出牌阶段。
+func (r *Room) continueAfterJudgeLocked(player *Player) {
+	if player == nil || r.Game == nil || r.Game.WinnerID != "" {
+		return
+	}
+	r.Game.Phase = PhaseDraw
+	if player.Flags.SkipDraw {
+		player.Flags.SkipDraw = false
+		r.appendLogLocked(fmt.Sprintf("%s skipped draw phase", player.Name))
+	} else {
+		drawCardsLocked(r, player, 2)
+		r.appendLogLocked(fmt.Sprintf("%s drew 2 cards", player.Name))
+	}
+	if r.Game.WinnerID != "" {
+		return
+	}
+	if player.Flags.SkipPlay {
+		player.Flags.SkipPlay = false
+		r.appendLogLocked(fmt.Sprintf("%s skipped play phase", player.Name))
+		r.enterDiscardPhaseLocked(player)
+		return
+	}
+	r.Game.Phase = PhasePlay
+}
+
+// processJudgmentPhaseLocked 逆序处理判定区中的延时锦囊；返回 true 表示进入等待响应。
+func (r *Room) processJudgmentPhaseLocked(player *Player) bool {
+	if player == nil || len(player.Judgment) == 0 {
+		return false
+	}
+	index := len(player.Judgment) - 1
+	card := player.Judgment[index]
+	r.appendLogLocked(fmt.Sprintf("%s is resolving delayed trick %s", player.Name, card.Name))
+	responder := player
+	if !hasCardByName(player.Hand, CardNegate) {
+		responder = r.findOpponentLocked(player.ID)
+	}
+	if responder == nil {
+		r.resolveDelayedTrickLocked(player, index, false)
+		return false
+	}
+	r.setPendingResponseLocked(&PendingResponse{
+		ID:             fmt.Sprintf("pending-%d", time.Now().UnixNano()),
+		Kind:           "delayed_trick",
+		SourceID:       player.ID,
+		TargetID:       responder.ID,
+		EffectTargetID: player.ID,
+		Card:           card,
+		RespondWith:    CardNegate,
+		ResumePlayerID: player.ID,
+		ResumeIndex:    index,
+	})
+	return true
+}
+
 // playCardLocked 是出牌阶段的主入口，负责检查牌的可用性并推进结算。
-func (r *Room) playCardLocked(player *Player, cardID, targetID, treatAs string) error {
+func (r *Room) playCardLocked(player *Player, cardID, targetID, treatAs string, targetZone string, targetCard string) error {
 	if r.Game.Phase != PhasePlay {
 		return errors.New("current phase is not play")
 	}
@@ -217,22 +276,58 @@ func (r *Room) playCardLocked(player *Player, cardID, targetID, treatAs string) 
 		r.beginTrickResponseLocked(player, player, card)
 		return nil
 	case CardDismantle:
-		if target == nil || len(target.Hand) == 0 {
+		if target == nil || !r.hasRemovableTargetLocked(target, targetZone, targetCard) {
 			player.Hand = append(player.Hand, card)
-			return errors.New("target has no hand cards to dismantle")
+			return errors.New("target has no removable card for dismantle")
 		}
-		r.beginTrickResponseLocked(player, target, card)
+		r.beginTargetedTrickResponseLocked(player, target, card, targetZone, targetCard)
 		return nil
 	case CardSnatch:
-		if target == nil || len(target.Hand) == 0 {
+		if target == nil || !r.hasRemovableTargetLocked(target, targetZone, targetCard) {
 			player.Hand = append(player.Hand, card)
-			return errors.New("target has no hand cards to snatch")
+			return errors.New("target has no removable card for snatch")
 		}
 		if !hasSkill(player, SkillQicai) && r.distanceBetweenLocked(player, target) != 1 {
 			player.Hand = append(player.Hand, card)
 			return errors.New("snatch can only target distance 1")
 		}
-		r.beginTrickResponseLocked(player, target, card)
+		r.beginTargetedTrickResponseLocked(player, target, card, targetZone, targetCard)
+		return nil
+	case CardIndulgence:
+		if target == nil || target.ID == player.ID {
+			player.Hand = append(player.Hand, card)
+			return errors.New("indulgence requires another target")
+		}
+		if r.hasJudgmentCardLocked(target, CardIndulgence) {
+			player.Hand = append(player.Hand, card)
+			return errors.New("target already has indulgence")
+		}
+		target.Judgment = append(target.Judgment, card)
+		r.appendLogLocked(fmt.Sprintf("%s placed indulgence on %s", player.Name, target.Name))
+		return nil
+	case CardSupplyShort:
+		if target == nil || target.ID == player.ID {
+			player.Hand = append(player.Hand, card)
+			return errors.New("supply shortage requires another target")
+		}
+		if r.distanceBetweenLocked(player, target) != 1 {
+			player.Hand = append(player.Hand, card)
+			return errors.New("supply shortage can only target distance 1")
+		}
+		if r.hasJudgmentCardLocked(target, CardSupplyShort) {
+			player.Hand = append(player.Hand, card)
+			return errors.New("target already has supply shortage")
+		}
+		target.Judgment = append(target.Judgment, card)
+		r.appendLogLocked(fmt.Sprintf("%s placed supply shortage on %s", player.Name, target.Name))
+		return nil
+	case CardLightning:
+		if r.hasJudgmentCardLocked(player, CardLightning) {
+			player.Hand = append(player.Hand, card)
+			return errors.New("you already have lightning in judgment area")
+		}
+		player.Judgment = append(player.Judgment, card)
+		r.appendLogLocked(fmt.Sprintf("%s placed lightning in judgment area", player.Name))
 		return nil
 	default:
 		if card.Type == CardTypeEquip {
@@ -337,6 +432,30 @@ func (r *Room) beginTrickResponseLocked(source, target *Player, card Card) {
 		Card:           card,
 		RespondWith:    CardNegate,
 		NegateCount:    0,
+	})
+}
+
+// beginTargetedTrickResponseLocked 为需要指定拆取区域的锦囊保留目标信息。
+func (r *Room) beginTargetedTrickResponseLocked(source, target *Player, card Card, targetZone string, targetCard string) {
+	responder := r.findOpponentLocked(source.ID)
+	if responder == nil {
+		r.discardCardLocked(card)
+		r.resolveTargetedTrickEffectLocked(source, target, card, false, targetZone, targetCard)
+		return
+	}
+
+	r.discardCardLocked(card)
+	r.appendLogLocked(fmt.Sprintf("%s used %s and is waiting for wuxie from %s", source.Name, card.Name, responder.Name))
+	r.setPendingResponseLocked(&PendingResponse{
+		ID:             fmt.Sprintf("pending-%d", time.Now().UnixNano()),
+		Kind:           "targeted_trick",
+		SourceID:       source.ID,
+		TargetID:       responder.ID,
+		EffectTargetID: targetIDOrEmpty(target),
+		Card:           card,
+		RespondWith:    CardNegate,
+		TargetZone:     targetZone,
+		TargetCard:     targetCard,
 	})
 }
 
@@ -466,6 +585,9 @@ func (r *Room) resolvePendingResponseLocked(responded bool) {
 	case "trick":
 		negated := responded || pending.NegateCount%2 == 1
 		r.resolveTrickEffectLocked(source, target, pending.Card, negated)
+	case "targeted_trick":
+		negated := responded || pending.NegateCount%2 == 1
+		r.resolveTargetedTrickEffectLocked(source, target, pending.Card, negated, pending.TargetZone, pending.TargetCard)
 	case "aoe":
 		if responded {
 			return
@@ -477,6 +599,7 @@ func (r *Room) resolvePendingResponseLocked(responded bool) {
 			r.appendLogLocked(fmt.Sprintf("%s used a rescue card on %s", responder.Name, target.Name))
 			if target.HP > 0 {
 				r.appendLogLocked(fmt.Sprintf("%s was rescued from dying", target.Name))
+				r.resumeAfterRescueLocked()
 				return
 			}
 			r.continueDyingRescueLocked(target, source, pending.NegateCount)
@@ -485,6 +608,31 @@ func (r *Room) resolvePendingResponseLocked(responded bool) {
 		if target != nil {
 			r.continueDyingRescueLocked(target, source, pending.NegateCount+1)
 		}
+	case "delayed_trick":
+		negated := responded || pending.NegateCount%2 == 1
+		player := r.findPlayerLocked(pending.ResumePlayerID)
+		r.resolveDelayedTrickLocked(player, pending.ResumeIndex, negated)
+	}
+}
+
+func (r *Room) resumeAfterRescueLocked() {
+	if r.Game == nil || r.Game.ResumeKind == "" {
+		return
+	}
+	resumeKind := r.Game.ResumeKind
+	resumeID := r.Game.ResumeID
+	r.Game.ResumeKind = ""
+	r.Game.ResumeID = ""
+	switch resumeKind {
+	case "judgment":
+		player := r.findPlayerLocked(resumeID)
+		if player == nil || r.Game.WinnerID != "" {
+			return
+		}
+		if r.processJudgmentPhaseLocked(player) {
+			return
+		}
+		r.continueAfterJudgeLocked(player)
 	}
 }
 
@@ -539,6 +687,105 @@ func (r *Room) resolveTrickEffectLocked(source, target *Player, card Card, negat
 		source.Hand = append(source.Hand, stolen)
 		r.appendLogLocked(fmt.Sprintf("%s used snatch on %s and took 1 card", source.Name, target.Name))
 	}
+}
+
+// resolveTargetedTrickEffectLocked 结算可指定手牌/装备区的顺手牵羊与过河拆桥。
+func (r *Room) resolveTargetedTrickEffectLocked(source, target *Player, card Card, negated bool, targetZone string, targetCard string) {
+	if source == nil {
+		return
+	}
+	if negated {
+		r.appendLogLocked(fmt.Sprintf("%s's %s was negated", source.Name, card.Name))
+		return
+	}
+	r.resolveJizhiLocked(source)
+	switch card.Name {
+	case CardDismantle:
+		removed, ok := r.removeTargetCardLocked(target, targetZone, targetCard, false)
+		if !ok {
+			return
+		}
+		r.appendLogLocked(fmt.Sprintf("%s used dismantle on %s and removed %s", source.Name, target.Name, removed.Name))
+	case CardSnatch:
+		stolen, ok := r.removeTargetCardLocked(target, targetZone, targetCard, true)
+		if !ok {
+			return
+		}
+		source.Hand = append(source.Hand, stolen)
+		r.appendLogLocked(fmt.Sprintf("%s used snatch on %s and took %s", source.Name, target.Name, stolen.Name))
+	default:
+		r.resolveTrickEffectLocked(source, target, card, false)
+	}
+}
+
+// resolveDelayedTrickLocked 处理判定区延时锦囊的判定与后续效果。
+func (r *Room) resolveDelayedTrickLocked(player *Player, index int, negated bool) {
+	if player == nil || index < 0 || index >= len(player.Judgment) {
+		r.continueAfterJudgeLocked(player)
+		return
+	}
+	card := player.Judgment[index]
+	player.Judgment = append(player.Judgment[:index], player.Judgment[index+1:]...)
+	if negated {
+		r.discardCardLocked(card)
+		r.appendLogLocked(fmt.Sprintf("%s's delayed trick %s was negated", player.Name, card.Name))
+		if r.processJudgmentPhaseLocked(player) {
+			return
+		}
+		r.continueAfterJudgeLocked(player)
+		return
+	}
+
+	judged, ok := drawOneLocked(r)
+	if !ok {
+		if r.processJudgmentPhaseLocked(player) {
+			return
+		}
+		r.continueAfterJudgeLocked(player)
+		return
+	}
+	r.discardCardLocked(judged)
+	r.appendLogLocked(fmt.Sprintf("%s的【%s】判定牌为%s%d", player.Name, card.Name, judged.Suit, judged.Rank))
+
+	switch card.Name {
+	case CardIndulgence:
+		r.discardCardLocked(card)
+		if judged.Suit != SuitHeart {
+			player.Flags.SkipPlay = true
+			r.appendLogLocked(fmt.Sprintf("%s will skip play phase because of indulgence", player.Name))
+		}
+	case CardSupplyShort:
+		r.discardCardLocked(card)
+		if judged.Suit != SuitClub {
+			player.Flags.SkipDraw = true
+			r.appendLogLocked(fmt.Sprintf("%s will skip draw phase because of supply shortage", player.Name))
+		}
+	case CardLightning:
+		if judged.Suit == SuitSpade && judged.Rank >= 2 && judged.Rank <= 9 {
+			r.discardCardLocked(card)
+			r.appendLogLocked(fmt.Sprintf("%s was hit by lightning", player.Name))
+			r.Game.ResumeKind = "judgment"
+			r.Game.ResumeID = player.ID
+			r.damageLocked(nil, player, 3, &card)
+		} else {
+			next := r.findOpponentLocked(player.ID)
+			if next != nil && !r.hasJudgmentCardLocked(next, CardLightning) {
+				next.Judgment = append(next.Judgment, card)
+				r.appendLogLocked(fmt.Sprintf("lightning moved to %s", next.Name))
+			} else {
+				r.discardCardLocked(card)
+				r.appendLogLocked("lightning was discarded because next player already had one")
+			}
+		}
+	}
+
+	if r.Game.Pending != nil || r.Game.WinnerID != "" {
+		return
+	}
+	if r.processJudgmentPhaseLocked(player) {
+		return
+	}
+	r.continueAfterJudgeLocked(player)
 }
 
 func (r *Room) applyResponseCardConversionLocked(player *Player, card *Card, requiredName, treatAs string) error {
@@ -694,10 +941,10 @@ func (r *Room) resolveTieqiLocked(attacker, target *Player) bool {
 	judged = r.applyGuicaiLocked(attacker, judged, ColorRed)
 	r.discardCardLocked(judged)
 	if judged.Color == ColorRed {
-		r.appendLogLocked(fmt.Sprintf("%s triggered tieqi and judged red", attacker.Name))
+		r.appendLogLocked(fmt.Sprintf("%s发动【铁骑】，判定牌为%s%d，结果为红色", attacker.Name, judged.Suit, judged.Rank))
 		return true
 	}
-	r.appendLogLocked(fmt.Sprintf("%s triggered tieqi but judged black", attacker.Name))
+	r.appendLogLocked(fmt.Sprintf("%s发动【铁骑】，判定牌为%s%d，结果为黑色", attacker.Name, judged.Suit, judged.Rank))
 	return false
 }
 
@@ -944,6 +1191,18 @@ func (r *Room) alivePlayersLocked() []*Player {
 	return players
 }
 
+func (r *Room) hasJudgmentCardLocked(player *Player, name string) bool {
+	if player == nil {
+		return false
+	}
+	for _, card := range player.Judgment {
+		if card.Name == name {
+			return true
+		}
+	}
+	return false
+}
+
 func (r *Room) discardCardLocked(card Card) {
 	r.Game.DiscardPile = append(r.Game.DiscardPile, card)
 }
@@ -972,6 +1231,91 @@ func (r *Room) removeCardByIndexLocked(player *Player, idx int) Card {
 	card := player.Hand[idx]
 	player.Hand = append(player.Hand[:idx], player.Hand[idx+1:]...)
 	return card
+}
+
+func (r *Room) hasRemovableTargetLocked(target *Player, targetZone string, targetCard string) bool {
+	if target == nil {
+		return false
+	}
+	if targetZone == "" || targetZone == "hand" {
+		if len(target.Hand) > 0 {
+			return true
+		}
+		if targetZone == "" {
+			return target.Equipment.Weapon != nil || target.Equipment.Armor != nil || target.Equipment.HorsePlus != nil || target.Equipment.HorseMinus != nil
+		}
+		return false
+	}
+	return r.findEquipmentBySlotLocked(target, targetZone) != nil
+}
+
+func (r *Room) removeTargetCardLocked(target *Player, targetZone string, targetCard string, keep bool) (Card, bool) {
+	if target == nil {
+		return Card{}, false
+	}
+	if targetZone == "" || targetZone == "hand" {
+		if len(target.Hand) == 0 {
+			return Card{}, false
+		}
+		var card Card
+		if targetCard != "" {
+			var err error
+			card, err = r.removeCardFromHandLocked(target, targetCard)
+			if err != nil {
+				return Card{}, false
+			}
+		} else {
+			card = r.takeRandomHandCardLocked(target)
+		}
+		if !keep {
+			r.discardCardLocked(card)
+		}
+		return card, true
+	}
+	cardPtr := r.findEquipmentBySlotLocked(target, targetZone)
+	if cardPtr == nil {
+		return Card{}, false
+	}
+	card := *cardPtr
+	r.clearEquipmentSlotLocked(target, targetZone)
+	if !keep {
+		r.discardCardLocked(card)
+	}
+	return card, true
+}
+
+func (r *Room) findEquipmentBySlotLocked(player *Player, slot string) *Card {
+	if player == nil {
+		return nil
+	}
+	switch slot {
+	case EquipSlotWeapon:
+		return player.Equipment.Weapon
+	case EquipSlotArmor:
+		return player.Equipment.Armor
+	case EquipSlotHorsePlus:
+		return player.Equipment.HorsePlus
+	case EquipSlotHorseMinus:
+		return player.Equipment.HorseMinus
+	default:
+		return nil
+	}
+}
+
+func (r *Room) clearEquipmentSlotLocked(player *Player, slot string) {
+	if player == nil {
+		return
+	}
+	switch slot {
+	case EquipSlotWeapon:
+		player.Equipment.Weapon = nil
+	case EquipSlotArmor:
+		player.Equipment.Armor = nil
+	case EquipSlotHorsePlus:
+		player.Equipment.HorsePlus = nil
+	case EquipSlotHorseMinus:
+		player.Equipment.HorseMinus = nil
+	}
 }
 
 func (r *Room) discardRandomHandCardLocked(player *Player) Card {

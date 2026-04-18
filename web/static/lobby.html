@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>加入房间</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://unpkg.com/vue@3/dist/vue.global.prod.js"></script>
+</head>
+<body class="min-h-screen bg-[radial-gradient(circle_at_top,_#5a1f10,_#2a120f_45%,_#140b0b_100%)] text-amber-50">
+  <div id="app" class="mx-auto flex min-h-screen max-w-4xl flex-col justify-center px-6 py-10">
+    <a href="/" class="mb-6 text-sm text-amber-200/70">返回导航页</a>
+    <div class="rounded-[32px] border border-amber-100/10 bg-black/25 p-8 shadow-2xl backdrop-blur">
+      <div class="text-center">
+        <div class="text-sm tracking-[0.35em] text-amber-100/55">SANGUOSHA 1V1</div>
+        <h1 class="mt-4 text-4xl font-black tracking-[0.2em] text-amber-100">加入房间</h1>
+        <p class="mt-3 text-sm text-amber-100/60">先创建或加入房间，成功后会自动跳转到对局页面。</p>
+      </div>
+
+      <div class="mt-8 grid gap-4">
+        <label class="flex flex-col gap-2 text-sm text-amber-100/80">
+          房间号
+          <input v-model.trim="roomId" class="rounded-2xl border border-amber-100/15 bg-black/25 px-4 py-3 outline-none placeholder:text-amber-100/30" placeholder="可先创建房间再加入">
+        </label>
+        <label class="flex flex-col gap-2 text-sm text-amber-100/80">
+          昵称
+          <input v-model.trim="playerName" class="rounded-2xl border border-amber-100/15 bg-black/25 px-4 py-3 outline-none" placeholder="玩家A">
+        </label>
+      </div>
+
+      <div class="mt-8 flex flex-wrap justify-center gap-3">
+        <button @click="createRoom" class="rounded-full bg-amber-200 px-6 py-3 text-sm font-bold text-stone-900">创建房间</button>
+        <button @click="joinRoom" class="rounded-full bg-red-700 px-6 py-3 text-sm font-bold text-amber-50">加入房间</button>
+      </div>
+
+      <div v-if="message" class="mt-6 rounded-2xl border border-amber-100/10 bg-amber-50/10 px-4 py-3 text-center text-sm text-amber-100/80">
+        {{ message }}
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const { createApp } = Vue;
+    createApp({
+      data() {
+        return {
+          roomId: localStorage.getItem('sgs_room_id') || '',
+          playerName: localStorage.getItem('sgs_player_name') || '玩家A',
+          message: ''
+        };
+      },
+      methods: {
+        async createRoom() {
+          const res = await fetch('/room/create', { method: 'POST' });
+          const data = await res.json();
+          if (!res.ok) {
+            alert(data.error || '创建房间失败');
+            return;
+          }
+          this.roomId = data.room_id || '';
+          this.message = `房间已创建：${this.roomId}，接下来请输入昵称并加入房间。`;
+          localStorage.setItem('sgs_room_id', this.roomId);
+        },
+        async joinRoom() {
+          if (!this.roomId || !this.playerName) {
+            alert('请先填写房间号和昵称');
+            return;
+          }
+          const url = `/room/join?room_id=${encodeURIComponent(this.roomId)}&name=${encodeURIComponent(this.playerName)}`;
+          const res = await fetch(url, { method: 'POST' });
+          const data = await res.json();
+          if (!res.ok) {
+            alert(data.error || '加入房间失败');
+            return;
+          }
+          localStorage.setItem('sgs_room_id', data.room_id);
+          localStorage.setItem('sgs_player_id', data.player_id);
+          localStorage.setItem('sgs_player_name', this.playerName);
+          location.href = '/game';
+        }
+      }
+    }).mount('#app');
+  </script>
+</body>
+</html>

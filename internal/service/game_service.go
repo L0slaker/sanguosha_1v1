@@ -1,8 +1,10 @@
 package service
 
 import (
+	"errors"
 	"net/http"
 
+	"sanguosha/internal/dao"
 	"sanguosha/internal/game"
 )
 
@@ -34,4 +36,26 @@ func NewHeroService() *HeroService {
 
 func (s *HeroService) ListHeroes() []game.HeroProfile {
 	return game.AllHeroProfiles()
+}
+
+type MatchHistoryService struct {
+	dao *dao.MatchDAO
+}
+
+func NewMatchHistoryService(matchDAO *dao.MatchDAO) *MatchHistoryService {
+	return &MatchHistoryService{dao: matchDAO}
+}
+
+func (s *MatchHistoryService) ListMatches(limit int) ([]game.MatchSummary, error) {
+	if s == nil || s.dao == nil {
+		return nil, errors.New("match history not configured")
+	}
+	return s.dao.ListMatches(limit)
+}
+
+func (s *MatchHistoryService) ListMatchLogs(matchID int64) ([]game.MatchLog, error) {
+	if s == nil || s.dao == nil {
+		return nil, errors.New("match history not configured")
+	}
+	return s.dao.ListMatchLogs(matchID)
 }

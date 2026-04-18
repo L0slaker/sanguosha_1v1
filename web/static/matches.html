@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>对局记录页面</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://unpkg.com/vue@3/dist/vue.global.prod.js"></script>
+</head>
+<body class="min-h-screen bg-stone-950 text-amber-50">
+  <div id="app" class="mx-auto max-w-6xl px-6 py-10">
+    <a href="/" class="text-sm text-amber-300/80">返回导航页</a>
+    <div class="mt-4 rounded-[28px] border border-amber-100/10 bg-black/25 p-8 shadow-2xl">
+      <h1 class="text-3xl font-black tracking-[0.2em] text-amber-100">对局记录页面</h1>
+      <div class="mt-8 grid gap-6 md:grid-cols-[360px_1fr]">
+        <div class="space-y-3">
+          <button v-for="item in matches" :key="item.id" @click="loadLogs(item.id)" class="w-full rounded-3xl border border-amber-100/10 bg-amber-50/10 p-4 text-left">
+            <div class="font-bold text-amber-100">{{ item.player1_name }} vs {{ item.player2_name }}</div>
+            <div class="mt-2 text-sm text-amber-100/65">胜者：{{ item.winner_hero || item.winner_id || '未结束' }}</div>
+          </button>
+        </div>
+        <div class="rounded-3xl border border-amber-100/10 bg-amber-50/10 p-5">
+          <div class="text-lg font-bold text-amber-100">出牌日志</div>
+          <div class="mt-4 max-h-[520px] space-y-3 overflow-y-auto pr-2">
+            <div v-for="item in logs" :key="`${item.seq}-${item.content}`" class="rounded-2xl bg-black/25 px-4 py-3 text-sm leading-6 text-amber-100/80">
+              {{ item.seq }}. {{ item.content }}
+            </div>
+            <div v-if="!logs.length" class="text-sm text-amber-100/40">请选择左侧某一场对局。</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <script>
+    const { createApp } = Vue;
+    createApp({
+      data() {
+        return { matches: [], logs: [] };
+      },
+      async mounted() {
+        const res = await fetch('/matches?limit=30');
+        this.matches = await res.json();
+      },
+      methods: {
+        async loadLogs(matchId) {
+          const res = await fetch(`/matches/${matchId}/logs`);
+          this.logs = await res.json();
+        }
+      }
+    }).mount('#app');
+  </script>
+</body>
+</html>

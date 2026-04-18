@@ -78,6 +78,7 @@ func toSnapshot(player *Player) playerSnapshot {
 		HandCount: len(player.Hand),
 		IsOnline:  player.IsOnline,
 		Equipment: player.Equipment,
+		Judgment:  append([]Card(nil), player.Judgment...),
 		Flags:     player.Flags,
 		Skills:    skills,
 	}

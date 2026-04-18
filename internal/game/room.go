@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math/rand"
+	"strings"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -101,7 +102,7 @@ func (r *Room) handleActionLocked(player *Player, action wsAction) error {
 
 	switch action.Action {
 	case "play_card":
-		return r.playCardLocked(player, action.CardID, action.TargetID, action.TreatAs)
+		return r.playCardLocked(player, action.CardID, action.TargetID, action.TreatAs, action.TargetZone, action.TargetCard)
 	case "skill_zhiheng":
 		return r.zhihengLocked(player, action.CardIDs)
 	case "skill_rende":
@@ -423,6 +424,7 @@ func (r *Room) appendLogLocked(message string) {
 	if r.Game == nil {
 		return
 	}
+	message = localizeLogMessage(message)
 	r.Game.Logs = append(r.Game.Logs, message)
 	if len(r.Game.Logs) > 100 {
 		r.Game.Logs = r.Game.Logs[len(r.Game.Logs)-100:]
@@ -430,4 +432,87 @@ func (r *Room) appendLogLocked(message string) {
 	if r.Store != nil {
 		_ = r.Store.AppendLog(r.Game.ID, len(r.Game.Logs), message)
 	}
+}
+
+func localizeLogMessage(message string) string {
+	replacements := map[string]string{
+		"game started":                  "游戏开始",
+		"connected":                     "已连接",
+		"disconnected":                  "已断开连接",
+		"turn started":                  "回合开始",
+		"turn ended":                    "回合结束",
+		"is resolving delayed trick":    "正在结算延时锦囊",
+		"used peach and recovered 1 HP": "使用了【桃】，回复了1点体力",
+		"used wine in dying state and recovered 1 HP":      "在濒死状态下使用了【酒】，回复了1点体力",
+		"used wine and the next slash will deal +1 damage": "使用了【酒】，下一张【杀】伤害+1",
+		"skipped draw phase":                               "跳过摸牌阶段",
+		"drew 2 cards":                                     "摸了2张牌",
+		"skipped play phase":                               "跳过出牌阶段",
+		"placed indulgence on":                             "对其使用了【乐不思蜀】",
+		"placed supply shortage on":                        "对其使用了【兵粮寸断】",
+		"placed lightning in judgment area":                "将【闪电】置入了判定区",
+		"used slash on":                                    "对其使用了【杀】，正在等待【闪】",
+		"used slash,":                                      "使用了【杀】，",
+		"triggered qinglong blade for a follow-up slash":   "触发【青龙刀】，继续追加【杀】",
+		"made the slash unavoidable":                       "使这张【杀】不可闪避",
+		"did not respond in time":                          "超时未响应",
+		"chose not to respond":                             "选择了不响应",
+		"responded with":                                   "打出了",
+		"may answer wuxie with another wuxie":              "可以继续打出【无懈可击】响应",
+		"was negated":                                      "被【无懈可击】抵消",
+		"used duel on":                                     "对其使用了【决斗】",
+		"used barbarian invasion":                          "使用了【南蛮入侵】",
+		"used arrow barrage":                               "使用了【万箭齐发】",
+		"used ex nihilo and drew 2 cards":                  "使用了【无中生有】，摸了2张牌",
+		"used dismantle on":                                "对其使用了【过河拆桥】",
+		"used snatch on":                                   "对其使用了【顺手牵羊】",
+		"will skip play phase because of indulgence":       "受到【乐不思蜀】影响，将跳过出牌阶段",
+		"will skip draw phase because of supply shortage":  "受到【兵粮寸断】影响，将跳过摸牌阶段",
+		"was hit by lightning":                             "被【闪电】命中",
+		"lightning moved to":                               "【闪电】传给了",
+		"lightning was discarded because next player already had one": "【闪电】因下家已有同名判定牌而弃置",
+		"failed to answer duel":                              "未能打出【杀】响应【决斗】",
+		"used guanxing on top":                               "发动了【观星】，查看并调整了牌堆顶",
+		"triggered luoshen and obtained a black judged card": "发动了【洛神】，获得了黑色判定牌",
+		"stopped luoshen on a red judged card":               "【洛神】因红色判定牌而结束",
+		"triggered jizhi and drew 1 card":                    "发动了【集智】，摸了1张牌",
+		"triggered fankui and obtained 1 card from":          "发动了【反馈】，获得了其一张牌",
+		"triggered yiji and drew 2 cards":                    "发动了【遗计】，摸了2张牌",
+		"used guicai to replace a judgment":                  "发动了【鬼才】，替换了判定牌",
+		"judged":                                             "判定牌为",
+		"answered":                                           "响应了",
+		"failed to answer":                                   "未能响应",
+		"equipped":                                           "装备了",
+		"took":                                               "受到了",
+		"used peach to save":                                 "打出【桃】救回了",
+		"used wine to save":                                  "打出【酒】救回了",
+		"is dying and is asking for peach":                   "进入濒死状态，正在求桃",
+		"is waiting for":                                     "正在等待",
+		"to use peach or wine":                               "打出【桃】或【酒】救援",
+		"won the game":                                       "获得了胜利",
+		"was defeated":                                       "被击败了",
+		"ended play phase":                                   "结束了出牌阶段",
+		"discarded":                                          "弃置了",
+		"surrendered":                                        "投降了",
+		"used zhiheng and exchanged":                         "发动了【制衡】，置换了",
+		"used rende and recovered 1 HP":                      "发动了【仁德】，回复了1点体力",
+		"used rende and gave":                                "发动了【仁德】，交给了对方",
+	}
+	for old, zh := range replacements {
+		if strings.Contains(message, old) {
+			message = strings.ReplaceAll(message, old, zh)
+		}
+	}
+	cardReplacements := map[string]string{
+		"sha": "杀", "shan": "闪", "tao": "桃", "jiu": "酒", "juedou": "决斗",
+		"nanman": "南蛮入侵", "wanjian": "万箭齐发", "wuzhong": "无中生有",
+		"guohe": "过河拆桥", "shunshou": "顺手牵羊", "wuxiekeji": "无懈可击",
+		"lebusishu": "乐不思蜀", "bingliang": "兵粮寸断", "shandian": "闪电",
+		"qinglongdao": "青龙刀", "zhangbashemao": "丈八蛇矛", "renwangdun": "仁王盾", "baguazhen": "八卦阵",
+		"spade": "黑桃", "heart": "红桃", "club": "梅花", "diamond": "方片",
+	}
+	for old, zh := range cardReplacements {
+		message = strings.ReplaceAll(message, old, zh)
+	}
+	return message
 }
